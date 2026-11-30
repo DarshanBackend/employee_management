@@ -2,6 +2,7 @@ import cron from "node-cron";
 import AttendanceModel from "../model/attendance.model.js";
 import ShiftModel from "../model/shift.model.js";
 import UserModel from "../model/user.model.js";
+import NotificationModel from "../model/notification.model.js";
 import { notifyUser } from "../utils/notification.util.js";
 import {
   getNormalizedDateString,
@@ -634,14 +635,32 @@ export const sendBreakResumeNotification = async (employeeId, brk, attendanceId)
   try {
     const breakName = brk?.name || brk?.breakType || "Break";
     const endTime = brk?.scheduledEndTime || "scheduled time";
-    await notifyUser(employeeId, {
-      title: "Break Over - Time to Resume Work",
-      message: `Your ${breakName} ended at ${endTime}. Please resume your tracker to avoid late penalty.`,
+
+    if (attendanceId) {
+      const existingNotif = await NotificationModel.findOne({
+        recipient: employeeId,
+        type: "BREAK_RESUME",
+        referenceId: attendanceId,
+        createdAt: { $gte: new Date(Date.now() - 3 * 60 * 1000) },
+      });
+      if (existingNotif) {
+        return;
+      }
+    }
+
+    const doc = await notifyUser(employeeId, {
+      title: "Break Finished - Resume Tracker",
+      message: `Your ${breakName} has ended at ${endTime}. Please start/resume your tracker now to avoid late penalty.`,
       category: "Attendance",
       type: "BREAK_RESUME",
       referenceId: attendanceId,
       referenceModel: "Attendance",
     });
+
+    const empUser = await UserModel.findById(employeeId).select("name email fcmToken").lean();
+    console.log(
+      `🔔 [BREAK RESUME NOTIFICATION] Sent for ${empUser?.name || employeeId} | Break: ${breakName} (ended at ${endTime}) | FCM: ${empUser?.fcmToken ? "Dispatched to FCM (" + empUser.fcmToken.substring(0, 15) + "...)" : "No FCM Token in DB (In-App only)"}`
+    );
   } catch (err) {
     console.error("Error sending break resume notification:", err.message);
   }

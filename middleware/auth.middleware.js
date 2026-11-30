@@ -58,6 +58,22 @@ export const UserAuth = async (req, res, next) => {
         }
       }
 
+      const incomingFcm =
+        req.header("x-fcm-token") ||
+        req.header("fcmtoken") ||
+        req.query?.fcmToken ||
+        req.body?.fcmToken;
+
+      if (
+        incomingFcm &&
+        typeof incomingFcm === "string" &&
+        incomingFcm.trim() &&
+        user.fcmToken !== incomingFcm.trim()
+      ) {
+        UserModel.findByIdAndUpdate(userId, { fcmToken: incomingFcm.trim() }).catch(() => {});
+        user.fcmToken = incomingFcm.trim();
+      }
+
       req.user = user;
       next();
     } catch (err) {
