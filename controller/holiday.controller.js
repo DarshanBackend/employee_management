@@ -1,5 +1,6 @@
 import mongoose from "mongoose";
 import UserModel from "../model/user.model.js";
+import LeaveModel from "../model/leave.model.js";
 import HolidayModel, {
   HOLIDAY_TYPES,
   HOLIDAY_TYPE_COLORS,
@@ -349,6 +350,65 @@ const findOverlappingHoliday = async (startDateString, endDateString, excludeId 
   return await HolidayModel.findOne(query);
 };
 
+const parseDateOfBirth = (dobStr) => {
+  if (!dobStr || typeof dobStr !== "string") return null;
+  const trimmed = dobStr.trim();
+  if (!trimmed) return null;
+
+  let year, month, day;
+
+  if (/^\d{4}-\d{1,2}-\d{1,2}/.test(trimmed)) {
+    const parts = trimmed.split(/[-T\s]/);
+    year = parseInt(parts[0], 10);
+    month = parseInt(parts[1], 10);
+    day = parseInt(parts[2], 10);
+  } else if (/^\d{1,2}[/-]\d{1,2}[/-]\d{4}$/.test(trimmed)) {
+    const parts = trimmed.split(/[/-]/);
+    day = parseInt(parts[0], 10);
+    month = parseInt(parts[1], 10);
+    year = parseInt(parts[2], 10);
+  } else if (/^\d{4}[/-]\d{1,2}[/-]\d{1,2}$/.test(trimmed)) {
+    const parts = trimmed.split(/[/-]/);
+    year = parseInt(parts[0], 10);
+    month = parseInt(parts[1], 10);
+    day = parseInt(parts[2], 10);
+  } else {
+    const d = new Date(trimmed);
+    if (!isNaN(d.getTime())) {
+      year = d.getUTCFullYear();
+      month = d.getUTCMonth() + 1;
+      day = d.getUTCDate();
+    }
+  }
+
+  if (!year || !month || !day || isNaN(year) || isNaN(month) || isNaN(day)) {
+    return null;
+  }
+  if (month < 1 || month > 12 || day < 1 || day > 31) {
+    return null;
+  }
+
+  return { year, month, day };
+};
+
+const getDatesInRange = (startStr, endStr, clampStartStr = null, clampEndStr = null) => {
+  const dates = [];
+  if (!startStr) return dates;
+  const effectiveEnd = endStr || startStr;
+  const sStr = clampStartStr && startStr < clampStartStr ? clampStartStr : startStr;
+  const eStr = clampEndStr && effectiveEnd > clampEndStr ? clampEndStr : effectiveEnd;
+  if (sStr > eStr) return dates;
+
+  let curr = new Date(sStr + "T00:00:00.000Z");
+  const end = new Date(eStr + "T00:00:00.000Z");
+
+  while (curr <= end) {
+    dates.push(curr.toISOString().split("T")[0]);
+    curr.setUTCDate(curr.getUTCDate() + 1);
+  }
+  return dates;
+};
+
 export class HolidayController {
   static async addHoliday(req, res) {
     try {
@@ -567,6 +627,8 @@ export class HolidayController {
       const rawDay = req.query.day ?? req.body?.day;
       const rawType = req.query.type ?? req.body?.type;
       const rawStatus = req.query.status ?? req.body?.status;
+      const rawEmployee = req.query.employeeId ?? req.query.employee ?? req.body?.employeeId ?? req.body?.employee;
+      const rawLeaveStatus = req.query.leaveStatus ?? req.body?.leaveStatus;
 
       const yearNum = rawYear ? parseInt(rawYear, 10) : currentYear;
       if (isNaN(yearNum) || yearNum < 1900 || yearNum > 2100) {
@@ -584,29 +646,34 @@ export class HolidayController {
         return sendBadRequestResponse(res, "Invalid day parameter (must be between 1 and 31)");
       }
 
-      const filter = {
+      let monthStartStr = `${yearNum}-01-01`;
+      let monthEndStr = `${yearNum}-12-31`;
+      if (monthNum) {
+        const padMonth = String(monthNum).padStart(2, "0");
+        const lastDayOfMonth = new Date(Date.UTC(yearNum, monthNum, 0)).getUTCDate();
+        monthStartStr = `${yearNum}-${padMonth}-01`;
+        monthEndStr = `${yearNum}-${padMonth}-${String(lastDayOfMonth).padStart(2, "0")}`;
+      }
+
+      const holidayFilter = {
         isDeleted: false,
       };
 
       if (rawStatus && ["Active", "Inactive", "Expired"].includes(rawStatus)) {
-        filter.status = rawStatus;
+        holidayFilter.status = rawStatus;
       } else if (rawStatus && rawStatus.toLowerCase() === "all") {
       } else {
-        filter.status = { $ne: "Inactive" };
+        holidayFilter.status = { $ne: "Inactive" };
       }
 
-      if (rawType && String(rawType).trim()) {
-        filter.type = normalizeHolidayType(rawType);
+      if (rawType && ["public", "restricted", "optional"].some(t => String(rawType).toLowerCase().includes(t))) {
+        holidayFilter.type = normalizeHolidayType(rawType);
       }
 
       if (monthNum) {
-        const monthStartStr = `${yearNum}-${String(monthNum).padStart(2, "0")}-01`;
-        const lastDayOfMonth = new Date(Date.UTC(yearNum, monthNum, 0)).getUTCDate();
-        const monthEndStr = `${yearNum}-${String(monthNum).padStart(2, "0")}-${String(lastDayOfMonth).padStart(2, "0")}`;
-
         if (dayNum) {
           const targetDateStr = `${yearNum}-${String(monthNum).padStart(2, "0")}-${String(dayNum).padStart(2, "0")}`;
-          filter.$or = [
+          holidayFilter.$or = [
             {
               startDateString: { $lte: targetDateStr },
               endDateString: { $gte: targetDateStr },
@@ -615,7 +682,7 @@ export class HolidayController {
             { year: yearNum, month: monthNum, day: dayNum },
           ];
         } else {
-          filter.$or = [
+          holidayFilter.$or = [
             { year: yearNum, month: monthNum },
             {
               startDateString: { $exists: true, $ne: null, $ne: "", $lte: monthEndStr },
@@ -625,36 +692,280 @@ export class HolidayController {
           ];
         }
       } else {
-        const yearStartStr = `${yearNum}-01-01`;
-        const yearEndStr = `${yearNum}-12-31`;
-
         if (dayNum) {
-          filter.$or = [
+          holidayFilter.$or = [
             { year: yearNum, day: dayNum },
             {
-              startDateString: { $exists: true, $ne: null, $ne: "", $lte: yearEndStr },
-              endDateString: { $exists: true, $ne: null, $ne: "", $gte: yearStartStr },
+              startDateString: { $exists: true, $ne: null, $ne: "", $lte: monthEndStr },
+              endDateString: { $exists: true, $ne: null, $ne: "", $gte: monthStartStr },
             },
-            { dateString: { $gte: yearStartStr, $lte: yearEndStr } },
+            { dateString: { $gte: monthStartStr, $lte: monthEndStr } },
           ];
         } else {
-          filter.$or = [
+          holidayFilter.$or = [
             { year: yearNum },
             {
-              startDateString: { $exists: true, $ne: null, $ne: "", $lte: yearEndStr },
-              endDateString: { $exists: true, $ne: null, $ne: "", $gte: yearStartStr },
+              startDateString: { $exists: true, $ne: null, $ne: "", $lte: monthEndStr },
+              endDateString: { $exists: true, $ne: null, $ne: "", $gte: monthStartStr },
             },
-            { dateString: { $gte: yearStartStr, $lte: yearEndStr } },
+            { dateString: { $gte: monthStartStr, $lte: monthEndStr } },
           ];
         }
       }
 
-      const rawHolidays = await HolidayModel.find(filter)
-        .select("-isDeleted -__v")
-        .populate("createdBy", "name firstName lastName email role")
-        .sort({ startDateString: 1, date: 1, day: 1 });
+      let holidays = [];
+      const skipHolidays = rawType && ["birthday", "leave"].includes(String(rawType).toLowerCase());
+      if (!skipHolidays) {
+        const rawHolidays = await HolidayModel.find(holidayFilter)
+          .select("-isDeleted -__v")
+          .populate("createdBy", "name firstName lastName email role")
+          .sort({ startDateString: 1, date: 1, day: 1 });
+        holidays = rawHolidays.map(formatHolidayItem);
+      }
 
-      const holidays = rawHolidays.map(formatHolidayItem);
+      let userQuery = { isUserDeleted: false };
+      if (rawEmployee && String(rawEmployee).trim()) {
+        const empVal = String(rawEmployee).trim();
+        if (mongoose.Types.ObjectId.isValid(empVal)) {
+          userQuery.$or = [{ _id: empVal }, { employeeId: empVal }];
+        } else {
+          userQuery.employeeId = empVal;
+        }
+      } else if (req.user && req.user.role === "employee") {
+        userQuery._id = req.user._id;
+      }
+
+      const users = await UserModel.find(userQuery)
+        .select("_id employeeId name firstName lastName email avatarUrl dateOfBirth department designation role")
+        .populate("department", "departmentName")
+        .populate("designation", "designationName");
+
+      const birthdays = [];
+      const skipBirthdays = rawType && ["holiday", "leave", "public holiday", "restricted holiday", "optional holiday"].includes(String(rawType).toLowerCase());
+      if (!skipBirthdays) {
+        for (const u of users) {
+          if (!u.dateOfBirth) continue;
+          const parsedDob = parseDateOfBirth(u.dateOfBirth);
+          if (!parsedDob) continue;
+
+          if (monthNum && parsedDob.month !== monthNum) continue;
+          if (dayNum && parsedDob.day !== dayNum) continue;
+
+          const padM = String(parsedDob.month).padStart(2, "0");
+          const padD = String(parsedDob.day).padStart(2, "0");
+          const bDateStr = `${yearNum}-${padM}-${padD}`;
+
+          const maxDaysInTargetMonth = new Date(Date.UTC(yearNum, parsedDob.month, 0)).getUTCDate();
+          if (parsedDob.day > maxDaysInTargetMonth) continue;
+
+          const bDateObj = new Date(Date.UTC(yearNum, parsedDob.month - 1, parsedDob.day));
+          const dayOfWeek = DAYS_OF_WEEK[bDateObj.getUTCDay()];
+          const monthShort = MONTH_SHORT[parsedDob.month - 1];
+          const monthName = MONTH_NAMES[parsedDob.month - 1];
+          const formattedDate = `${parsedDob.day} ${monthShort} ${yearNum}`;
+          const displayDate = `${dayOfWeek} • ${parsedDob.day} ${monthShort} ${yearNum}`;
+          const empName = u.name || `${u.firstName || ""} ${u.lastName || ""}`.trim() || "Employee";
+          const age = parsedDob.year ? yearNum - parsedDob.year : null;
+
+          birthdays.push({
+            _id: `bday_${u._id}_${bDateStr}`,
+            eventType: "Birthday",
+            type: "Birthday",
+            holidayName: `${empName}'s Birthday`,
+            title: `${empName}'s Birthday`,
+            date: bDateStr,
+            dateString: bDateStr,
+            startDate: bDateStr,
+            startDateString: bDateStr,
+            endDate: bDateStr,
+            endDateString: bDateStr,
+            totalDays: 1,
+            day: parsedDob.day,
+            month: monthShort,
+            monthNumber: parsedDob.month,
+            monthName,
+            year: yearNum,
+            dayOfWeek,
+            formattedDate,
+            displayDate,
+            age,
+            originalDateOfBirth: u.dateOfBirth,
+            color: "#EC4899",
+            employee: {
+              _id: u._id,
+              employeeId: u.employeeId,
+              name: empName,
+              email: u.email,
+              avatarUrl: u.avatarUrl,
+              department: u.department?.departmentName || u.department || null,
+              designation: u.designation?.designationName || u.designation || null,
+            },
+          });
+        }
+      }
+
+      birthdays.sort((a, b) => a.day - b.day);
+
+      let leaves = [];
+      const skipLeaves = rawType && ["holiday", "birthday", "public holiday", "restricted holiday", "optional holiday"].includes(String(rawType).toLowerCase());
+      if (!skipLeaves) {
+        const leaveFilter = {};
+        if (users.length > 0) {
+          leaveFilter.employee = { $in: users.map((u) => u._id) };
+        } else if (rawEmployee) {
+          leaveFilter.employee = null;
+        }
+
+        if (rawLeaveStatus && rawLeaveStatus.toLowerCase() === "all") {
+        } else if (rawLeaveStatus) {
+          leaveFilter.status = rawLeaveStatus;
+        } else {
+          leaveFilter.status = "Approved";
+        }
+
+        const rawLeaves = await LeaveModel.find(leaveFilter)
+          .populate("employee", "name firstName lastName email avatarUrl employeeId department designation")
+          .populate("leaveType", "leaveTypeName code color")
+          .sort({ fromDate: 1 });
+
+        for (const lv of rawLeaves) {
+          if (!lv.fromDate || !lv.toDate) continue;
+
+          if (monthNum) {
+            if (dayNum) {
+              const targetDateStr = `${yearNum}-${String(monthNum).padStart(2, "0")}-${String(dayNum).padStart(2, "0")}`;
+              if (lv.fromDate > targetDateStr || lv.toDate < targetDateStr) continue;
+            } else {
+              if (lv.fromDate > monthEndStr || lv.toDate < monthStartStr) continue;
+            }
+          } else {
+            if (dayNum) {
+              const targetDayStr = String(dayNum).padStart(2, "0");
+              const hasMatchingDay = lv.fromDate.slice(8, 10) === targetDayStr || (lv.fromDate <= `${yearNum}-12-${targetDayStr}` && lv.toDate >= `${yearNum}-01-${targetDayStr}`);
+              if (!hasMatchingDay) continue;
+            } else {
+              if (lv.fromDate > monthEndStr || lv.toDate < monthStartStr) continue;
+            }
+          }
+
+          const coveredDates = getDatesInRange(
+            lv.fromDate,
+            lv.toDate,
+            monthStartStr,
+            monthEndStr
+          );
+
+          const empName = lv.employee?.name || `${lv.employee?.firstName || ""} ${lv.employee?.lastName || ""}`.trim() || "Employee";
+          const leaveTypeTitle = lv.leaveTypeName || lv.leaveType?.leaveTypeName || "Leave";
+          const startDetails = parseDateDetails(lv.fromDate, "fromDate");
+          const endDetails = parseDateDetails(lv.toDate, "toDate");
+
+          let formattedDate = lv.fromDate;
+          let displayDate = lv.fromDate;
+          if (!startDetails.error && !endDetails.error) {
+            if (lv.fromDate === lv.toDate) {
+              formattedDate = `${startDetails.day} ${startDetails.monthShort} ${startDetails.year}`;
+              displayDate = `${startDetails.dayOfWeek} • ${startDetails.day} ${startDetails.monthShort} ${startDetails.year}`;
+            } else {
+              formattedDate = `${startDetails.day} ${startDetails.monthShort} ${startDetails.year} - ${endDetails.day} ${endDetails.monthShort} ${endDetails.year}`;
+              displayDate = `${startDetails.day} ${startDetails.monthShort} - ${endDetails.day} ${endDetails.monthShort} ${endDetails.year} (${lv.totalDays} Days)`;
+            }
+          }
+
+          leaves.push({
+            _id: lv._id,
+            eventType: "Leave",
+            type: "Leave",
+            holidayName: `${empName} - ${leaveTypeTitle}`,
+            title: `${empName} - ${leaveTypeTitle}`,
+            leaveType: leaveTypeTitle,
+            leaveTypeName: leaveTypeTitle,
+            startDate: lv.fromDate,
+            startDateString: lv.fromDate,
+            endDate: lv.toDate,
+            endDateString: lv.toDate,
+            date: lv.fromDate,
+            dateString: lv.fromDate,
+            dates: coveredDates,
+            totalDays: lv.totalDays || 1,
+            isHalfDay: lv.isHalfDay || false,
+            halfDaySession: lv.halfDaySession || null,
+            status: lv.status,
+            reason: lv.reason || "",
+            color: lv.leaveType?.color || "#F59E0B",
+            day: startDetails.error ? null : startDetails.day,
+            month: startDetails.error ? "" : startDetails.monthShort,
+            monthNumber: startDetails.error ? null : startDetails.month,
+            year: startDetails.error ? null : startDetails.year,
+            dayOfWeek: startDetails.error ? "" : startDetails.dayOfWeek,
+            formattedDate,
+            displayDate,
+            employee: lv.employee ? {
+              _id: lv.employee._id,
+              employeeId: lv.employee.employeeId,
+              name: empName,
+              email: lv.employee.email,
+              avatarUrl: lv.employee.avatarUrl,
+            } : null,
+          });
+        }
+      }
+
+      leaves.sort((a, b) => (a.startDateString || "").localeCompare(b.startDateString || ""));
+
+      const byDate = {};
+      const addToDate = (dateStr, category, item) => {
+        if (!dateStr) return;
+        if (!byDate[dateStr]) {
+          byDate[dateStr] = {
+            date: dateStr,
+            holidays: [],
+            birthdays: [],
+            leaves: [],
+            events: [],
+          };
+        }
+        if (category === "Holiday") {
+          byDate[dateStr].holidays.push(item);
+        } else if (category === "Birthday") {
+          byDate[dateStr].birthdays.push(item);
+        } else if (category === "Leave") {
+          byDate[dateStr].leaves.push(item);
+        }
+        byDate[dateStr].events.push(item);
+      };
+
+      for (const h of holidays) {
+        const hDates = getDatesInRange(
+          h.startDateString || h.dateString,
+          h.endDateString || h.dateString,
+          monthStartStr,
+          monthEndStr
+        );
+        for (const d of hDates) {
+          addToDate(d, "Holiday", h);
+        }
+      }
+
+      for (const b of birthdays) {
+        addToDate(b.dateString, "Birthday", b);
+      }
+
+      for (const l of leaves) {
+        for (const d of l.dates) {
+          addToDate(d, "Leave", l);
+        }
+      }
+
+      const allEvents = [
+        ...holidays.map((h) => ({ ...h, eventType: "Holiday" })),
+        ...birthdays,
+        ...leaves,
+      ].sort((a, b) => {
+        const dateA = a.startDateString || a.dateString || a.date || "";
+        const dateB = b.startDateString || b.dateString || b.date || "";
+        return dateA.localeCompare(dateB);
+      });
 
       return sendSuccessResponse(res, "Calendar holidays fetched successfully", {
         year: yearNum,
@@ -664,8 +975,22 @@ export class HolidayController {
         selectedMonth: monthNum ? MONTH_NAMES[monthNum - 1] : "All Months",
         currentMonth,
         currentMonthName: MONTH_NAMES[currentMonth - 1],
+        targetEmployee: users.length === 1 ? {
+          _id: users[0]._id,
+          employeeId: users[0].employeeId,
+          name: users[0].name,
+          email: users[0].email,
+          dateOfBirth: users[0].dateOfBirth,
+        } : null,
         totalHolidays: holidays.length,
+        totalBirthdays: birthdays.length,
+        totalLeaves: leaves.length,
+        totalEvents: allEvents.length,
         holidays,
+        birthdays,
+        leaves,
+        events: allEvents,
+        byDate,
       });
     } catch (error) {
       console.error("Get Calendar Holidays Error:", error);
