@@ -1,4 +1,5 @@
 import cron from "node-cron";
+import mongoose from "mongoose";
 import AttendanceModel from "../model/attendance.model.js";
 import ShiftModel from "../model/shift.model.js";
 import UserModel from "../model/user.model.js";
@@ -677,6 +678,10 @@ export const initBreakTrackerCron = (io = null) => {
 
   cronTask = cron.schedule("* * * * *", async () => {
     try {
+      if (mongoose.connection.readyState !== 1) {
+        return;
+      }
+
       const todayDate = getNormalizedDateString();
       const now = new Date();
 
@@ -687,6 +692,10 @@ export const initBreakTrackerCron = (io = null) => {
 
       for (const att of openAttendances) {
         try {
+          if (mongoose.connection.readyState !== 1) {
+            break;
+          }
+
           const shift = att.shift || (await ShiftModel.findOne({ isDefault: true, status: "Active" }));
           const { modified, shouldNotifyResume, breakToNotify } = syncAttendanceBreakStatus(att, shift, now);
 
@@ -708,11 +717,18 @@ export const initBreakTrackerCron = (io = null) => {
             }
           }
         } catch (innerErr) {
+          if (innerErr.name === "MongoNetworkError" || innerErr.code === "ERR_SSL_TLSV1_ALERT_INTERNAL_ERROR") {
+            break;
+          }
           console.error("Error processing attendance break sync for doc:", att._id, innerErr);
         }
       }
     } catch (err) {
-      console.error("Break Tracker Cron Error:", err);
+      if (err.name === "MongoNetworkError" || err.code === "ERR_SSL_TLSV1_ALERT_INTERNAL_ERROR" || err.message?.includes("SSL")) {
+        console.warn("Break Tracker Cron: Database connection temporarily resetting, will retry next minute.");
+      } else {
+        console.error("Break Tracker Cron Error:", err);
+      }
     }
   });
 

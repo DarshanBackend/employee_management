@@ -1,19 +1,46 @@
+
 import mongoose from "mongoose";
 
 mongoose.set("autoIndex", false);
 
-mongoose.connection.on('connected', () => console.log('connected'));
-mongoose.connection.on('disconnected', () => console.log('disconnected'));
-mongoose.connection.on('reconnected', () => console.log('reconnected'));
-mongoose.connection.on('disconnecting', () => console.log('disconnecting'));
-mongoose.connection.on('close', () => console.log('close'));
+mongoose.connection.on("connected", () => {
+    console.log("MongoDB Connected Successfully");
+});
+
+mongoose.connection.on("disconnected", () => {
+    console.log("MongoDB Disconnected");
+});
+
+mongoose.connection.on("reconnected", () => {
+    console.log("MongoDB Reconnected");
+});
+
+mongoose.connection.on("error", (error) => {
+    console.error("MongoDB Error:", error);
+});
 
 export async function connectDB(DB_URL) {
     try {
-        const connect = await mongoose.connect(DB_URL, { autoIndex: false });
-        console.log(`Database connected Successfully AND HOST is ${connect.connection.host}`)
+        await mongoose.connect(DB_URL, {
+            autoIndex: false,
+            serverSelectionTimeoutMS: 15000,
+            connectTimeoutMS: 15000,
+            socketTimeoutMS: 45000,
+            maxPoolSize: 10,
+            minPoolSize: 1,
+            maxIdleTimeMS: 30000,
+            heartbeatFrequencyMS: 10000,
+            retryWrites: true,
+            retryReads: true,
+        });
+
+        console.log(
+            "MongoDB Connected:",
+            mongoose.connection.host
+        );
+
     } catch (error) {
-        console.error("Error While Connecting Database!");
-        process.exit(1)
+        console.error("MongoDB Initial Connection Failed:", error);
+        throw error;
     }
 }
