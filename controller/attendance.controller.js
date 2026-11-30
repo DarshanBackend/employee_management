@@ -21,6 +21,7 @@ import {
   resumeEmployeeTracker,
   pauseEmployeeTracker,
   extractBreaksFromShift,
+  sendBreakResumeNotification,
 } from "../services/breakTracker.service.js";
 
 export const parseCalendarDate = (inputDate) => {
@@ -956,9 +957,12 @@ export class AttendanceController {
       const hasCheckedOut = Boolean(attendance && attendance.checkOutTime);
 
       if (hasCheckedIn && !hasCheckedOut && attendance) {
-        const { modified } = syncAttendanceBreakStatus(attendance, targetShift, new Date());
+        const { modified, shouldNotifyResume, breakToNotify } = syncAttendanceBreakStatus(attendance, targetShift, new Date());
         if (modified) {
           await attendance.save();
+          if (shouldNotifyResume && breakToNotify) {
+            sendBreakResumeNotification(attendance.employee, breakToNotify, attendance._id).catch(() => {});
+          }
         }
       }
 
@@ -1581,9 +1585,12 @@ export class AttendanceController {
         );
       }
 
-      const { modified } = syncAttendanceBreakStatus(attendance, activeShift, now);
+      const { modified, shouldNotifyResume, breakToNotify } = syncAttendanceBreakStatus(attendance, activeShift, now);
       if (modified) {
         await attendance.save();
+        if (shouldNotifyResume && breakToNotify) {
+          sendBreakResumeNotification(attendance.employee, breakToNotify, attendance._id).catch(() => {});
+        }
       }
 
       if (attendance.trackerStatus === "RUNNING" && !attendance.activeBreak && !attendance.activePause) {
@@ -1757,9 +1764,12 @@ export class AttendanceController {
         user?.shiftAndSchedule?.shift ||
         (await ShiftModel.findOne({ isDefault: true, status: "Active" }));
 
-      const { modified } = syncAttendanceBreakStatus(attendance, activeShift, new Date());
+      const { modified, shouldNotifyResume, breakToNotify } = syncAttendanceBreakStatus(attendance, activeShift, new Date());
       if (modified) {
         await attendance.save();
+        if (shouldNotifyResume && breakToNotify) {
+          sendBreakResumeNotification(attendance.employee, breakToNotify, attendance._id).catch(() => {});
+        }
       }
 
       const totalBreakLateMinutes = attendance.totalBreakLateMinutes || 0;

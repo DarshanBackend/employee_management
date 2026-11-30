@@ -2,6 +2,7 @@ import cron from "node-cron";
 import AttendanceModel from "../model/attendance.model.js";
 import ShiftModel from "../model/shift.model.js";
 import UserModel from "../model/user.model.js";
+import { notifyUser } from "../utils/notification.util.js";
 import {
   getNormalizedDateString,
   formatDisplayDate,
@@ -98,6 +99,7 @@ export const extractBreaksFromShift = (shift = null) => {
     resumedAt: null,
     resumedAtDisplay: null,
     lateResumeMinutes: 0,
+    resumeNotificationSent: false,
   };
 
   let mainBreakOffset = mainStartMins - shiftStartMins;
@@ -196,6 +198,7 @@ export const extractBreaksFromShift = (shift = null) => {
       resumedAt: null,
       resumedAtDisplay: null,
       lateResumeMinutes: 0,
+      resumeNotificationSent: false,
       offset: b.offset,
     });
   });
@@ -219,6 +222,7 @@ export const extractBreaksFromShift = (shift = null) => {
       resumedAt: null,
       resumedAtDisplay: null,
       lateResumeMinutes: 0,
+      resumeNotificationSent: false,
       offset: b.offset,
     });
   });
@@ -283,6 +287,8 @@ export const syncAttendanceBreakStatus = (attendance, shift = null, now = new Da
   const shiftStartTime = shift?.startTime || "09:00 AM";
   let activeBreakFound = null;
   let pendingResumeBreakFound = null;
+  let shouldNotifyResume = false;
+  let breakToNotify = null;
 
   for (const brk of attendance.breaks) {
     const startDt = combineDateAndTimeWithShift(attendanceDateStr, brk.scheduledStartTime, shiftStartTime);
@@ -296,6 +302,7 @@ export const syncAttendanceBreakStatus = (attendance, shift = null, now = new Da
       brk.resumedAt = null;
       brk.resumedAtDisplay = null;
       brk.lateResumeMinutes = 0;
+      brk.resumeNotificationSent = false;
       modified = true;
     }
 
@@ -347,6 +354,13 @@ export const syncAttendanceBreakStatus = (attendance, shift = null, now = new Da
 
       if (attendance.trackerStatus !== "BREAK_ENDED_PENDING_START") {
         attendance.trackerStatus = "BREAK_ENDED_PENDING_START";
+        modified = true;
+      }
+
+      if (!brk.resumeNotificationSent) {
+        brk.resumeNotificationSent = true;
+        shouldNotifyResume = true;
+        breakToNotify = brk;
         modified = true;
       }
 
@@ -454,7 +468,7 @@ export const syncAttendanceBreakStatus = (attendance, shift = null, now = new Da
     modified = true;
   }
 
-  return { modified, activeBreak: currentActiveBreak };
+  return { modified, activeBreak: currentActiveBreak, shouldNotifyResume, breakToNotify };
 };
 
 export const resumeEmployeeTracker = async (attendance, now = new Date(), shiftStartTime = null) => {
@@ -616,6 +630,23 @@ export const pauseEmployeeTracker = async (attendance, reason = "Manual Pause", 
   };
 };
 
+export const sendBreakResumeNotification = async (employeeId, brk, attendanceId) => {
+  try {
+    const breakName = brk?.name || brk?.breakType || "Break";
+    const endTime = brk?.scheduledEndTime || "scheduled time";
+    await notifyUser(employeeId, {
+      title: "Break Over - Time to Resume Work",
+      message: `Your ${breakName} ended at ${endTime}. Please resume your tracker to avoid late penalty.`,
+      category: "Attendance",
+      type: "BREAK_RESUME",
+      referenceId: attendanceId,
+      referenceModel: "Attendance",
+    });
+  } catch (err) {
+    console.error("Error sending break resume notification:", err.message);
+  }
+};
+
 let cronTask = null;
 
 export const initBreakTrackerCron = (io = null) => {
@@ -631,7 +662,6 @@ export const initBreakTrackerCron = (io = null) => {
       const now = new Date();
 
       const openAttendances = await AttendanceModel.find({
-        date: todayDate,
         checkInTime: { $ne: null },
         checkOutTime: null,
       }).populate("shift");
@@ -639,10 +669,14 @@ export const initBreakTrackerCron = (io = null) => {
       for (const att of openAttendances) {
         try {
           const shift = att.shift || (await ShiftModel.findOne({ isDefault: true, status: "Active" }));
-          const { modified } = syncAttendanceBreakStatus(att, shift, now);
+          const { modified, shouldNotifyResume, breakToNotify } = syncAttendanceBreakStatus(att, shift, now);
 
           if (modified) {
             await att.save();
+
+            if (shouldNotifyResume && breakToNotify) {
+              await sendBreakResumeNotification(att.employee, breakToNotify, att._id);
+            }
 
             if (io) {
               io.emit("attendance:breakStatusUpdate", {

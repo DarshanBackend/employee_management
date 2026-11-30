@@ -30,7 +30,7 @@ import {
   updateSettings,
   deleteAccount,
 } from "../controller/user.controller.js";
-import { UserAuth, adminAuth, employeeAuth } from "../middleware/auth.middleware.js";
+import { UserAuth, adminAuth, employeeAuth, optionalUserAuth } from "../middleware/auth.middleware.js";
 import { upload, listBucketObjects, deleteManyFromS3 } from "../middleware/imageupload.js";
 import {
   sendResponse,
@@ -176,7 +176,8 @@ indexRouter.patch("/payroll/actionPayrollRun/:id", UserAuth, adminAuth, PayrollC
 indexRouter.get("/getExportFormOptions", UserAuth, ExportReportController.getExportFormOptions);
 indexRouter.get("/getRecentExports", UserAuth, ExportReportController.getRecentExports);
 indexRouter.post("/generateExport", UserAuth, ExportReportController.generateExport);
-indexRouter.get("/downloadRecentExport/:id", UserAuth, ExportReportController.downloadRecentExport);
+indexRouter.get("/generateExport", UserAuth, ExportReportController.generateExport);
+indexRouter.get("/downloadRecentExport/:id", optionalUserAuth, ExportReportController.downloadRecentExport);
 indexRouter.delete("/deleteExport/:id", UserAuth, adminAuth, ExportReportController.deleteExport);
 
 indexRouter.get("/getReportsAnalytics", UserAuth, ReportsAnalyticsController.getReportsAnalytics);

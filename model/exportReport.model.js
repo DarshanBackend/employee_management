@@ -85,6 +85,11 @@ const ExportReportSchema = new mongoose.Schema(
       ref: "User",
       default: null,
     },
+    downloadUrl: {
+      type: String,
+      default: null,
+      trim: true,
+    },
   },
   {
     timestamps: true,

@@ -48,7 +48,7 @@ const DB_URL =
 connectDB(DB_URL);
 
 app.get("/", async (req, res) => {
-  return res.send("<h1>Language_Learning AI Voice Tutor API is working!</h1>");
+  return res.send("<h1>Employee Management API is working!</h1>");
 });
 
 app.get("/health", async (req, res) => {
@@ -73,6 +73,6 @@ app.use("/api", IndexRoute);
 
 const PORT = process.env.PORT || 9000;
 httpServer.listen(PORT, () => {
-  console.log(`Language_Learning Server is running on port : ${PORT}`);
+  console.log(`Employee Management Server is running on port : ${PORT}`);
   initBreakTrackerCron(io);
 });

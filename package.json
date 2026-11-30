@@ -1,7 +1,7 @@
 {
-  "name": "Lnaguage_Learning-backend",
+  "name": "employee-management-backend",
   "version": "1.0.0",
-  "description": "AI Language Learning Tutor App Backend",
+  "description": "Employee Management System Backend",
   "main": "index.js",
   "type": "module",
   "scripts": {

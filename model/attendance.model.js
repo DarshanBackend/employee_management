@@ -202,6 +202,10 @@ const AttendanceSchema = new mongoose.Schema(
           type: Number,
           default: 0,
         },
+        resumeNotificationSent: {
+          type: Boolean,
+          default: false,
+        },
         status: {
           type: String,
           enum: ["Scheduled", "Active", "Pending Resume", "Completed", "Skipped"],

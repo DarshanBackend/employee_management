@@ -147,7 +147,6 @@ export const deleteManyFromS3 = async (keys) => {
         Bucket: process.env.S3_BUCKET_NAME,
         Delete: {
           Objects: objects,
-          Quiet: true,
         },
       })
     );

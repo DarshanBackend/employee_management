@@ -316,13 +316,18 @@ export class ExportReportController {
         return sendNotFoundResponse(res, "No exports found");
       }
 
+      const host = req.get("host");
+      const protocol = req.protocol;
+      const baseUrl = `${protocol}://${host}`;
+
       const formatted = exportsList.map((item) => {
-        delete item.fileUrl;
         delete item.__v;
+        delete item.fileUrl;
+        const downloadUrl = `${baseUrl}/api/downloadRecentExport/${item._id}`;
         return {
           ...item,
           formattedDate: formatDisplayDate(item.createdAt),
-          downloadUrl: `/api/downloadRecentExport/${item._id}`,
+          downloadUrl,
         };
       });
 
@@ -379,7 +384,7 @@ export class ExportReportController {
       const readableSize = formatFileSize(fileBuffer.length);
       const mimeType = getMimeType(formatType);
 
-      await ExportReportModel.create({
+      const exportRecord = await ExportReportModel.create({
         fileName,
         displayName: `${sanitizedCategory}_Export.${formatType}`,
         dataCategory,
@@ -395,14 +400,23 @@ export class ExportReportController {
         createdBy: req.user?._id || null,
       });
 
+      const host = req.get("host");
+      const protocol = req.protocol;
+      const downloadUrl = `${protocol}://${host}/api/downloadRecentExport/${exportRecord._id}`;
+
+      exportRecord.downloadUrl = downloadUrl;
+      await exportRecord.save();
+
       if (responseType === "json") {
         return sendSuccessResponse(res, "Export generated successfully", {
+          id: exportRecord._id,
           fileName,
           formatType,
           mimeType,
           fileSize: readableSize,
           fileSizeBytes: fileBuffer.length,
           totalRecords: records.length,
+          downloadUrl,
           base64: fileBuffer.toString("base64"),
         });
       }

@@ -86,6 +86,31 @@ export const employeeAuth = (req, res, next) => {
   next();
 };
 
+export const optionalUserAuth = async (req, res, next) => {
+  try {
+    const token =
+      req.header("Authorization")?.replace("Bearer ", "") ||
+      req.query.token;
+
+    if (!token) {
+      return next();
+    }
+
+    try {
+      const decoded = jwt.verify(token, process.env.JWT_SECRET);
+      const userId = decoded.id || decoded._id;
+      const user = await UserModel.findById(userId).select("-password -otp");
+      if (user && !user.isUserDeleted) {
+        req.user = user;
+      }
+    } catch (_) {}
+
+    return next();
+  } catch (error) {
+    return next();
+  }
+};
+
 export const requirePermission = (permissionName) => {
   return async (req, res, next) => {
     try {
