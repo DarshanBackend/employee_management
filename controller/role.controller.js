@@ -67,6 +67,83 @@ export const SYSTEM_PERMISSIONS = [
   },
 ];
 
+const formatRelativeTime = (dateVal) => {
+  if (!dateVal) return "Never";
+  const d = new Date(dateVal);
+  if (isNaN(d.getTime())) return "Never";
+  const diffMs = Date.now() - d.getTime();
+  const diffMins = Math.floor(diffMs / 60000);
+  if (diffMins < 1) return "Just now";
+  if (diffMins < 60) return `${diffMins} min${diffMins === 1 ? "" : "s"} ago`;
+  const diffHours = Math.floor(diffMins / 60);
+  if (diffHours < 24) return `${diffHours} hr${diffHours === 1 ? "" : "s"} ago`;
+  const diffDays = Math.floor(diffHours / 24);
+  if (diffDays < 7) return `${diffDays} day${diffDays === 1 ? "" : "s"} ago`;
+  const diffWeeks = Math.floor(diffDays / 7);
+  if (diffWeeks < 4) return `${diffWeeks} week${diffWeeks === 1 ? "" : "s"} ago`;
+  const diffMonths = Math.floor(diffDays / 30);
+  return `${diffMonths} month${diffMonths === 1 ? "" : "s"} ago`;
+};
+
+const formatJoinedDate = (joiningDate, createdAt) => {
+  if (joiningDate && typeof joiningDate === "string" && joiningDate.trim()) {
+    const trimmed = joiningDate.trim();
+    if (/^\d{4}-\d{2}-\d{2}/.test(trimmed)) return trimmed.slice(0, 10);
+    if (/^\d{2}\/\d{2}\/\d{4}$/.test(trimmed)) {
+      const [dd, mm, yyyy] = trimmed.split("/");
+      return `${yyyy}-${mm}-${dd}`;
+    }
+    return trimmed;
+  }
+  if (createdAt) {
+    const d = new Date(createdAt);
+    if (!isNaN(d.getTime())) return d.toISOString().split("T")[0];
+  }
+  return "";
+};
+
+const PERMISSION_ALIAS_MAP = {
+  manage_employees: "manage_employees",
+  "manage employees": "manage_employees",
+  approve_leaves: "approve_leaves",
+  "approve leaves": "approve_leaves",
+  process_payroll: "process_payroll",
+  "process payroll": "process_payroll",
+  "manage salary": "process_payroll",
+  export_reports: "export_reports",
+  "export reports": "export_reports",
+  "view reports": "export_reports",
+  system_settings: "system_settings",
+  "system settings": "system_settings",
+  view_audit_logs: "view_audit_logs",
+  "view audit logs": "view_audit_logs",
+  doc_verification: "doc_verification",
+  document_verification: "doc_verification",
+  "document verification": "doc_verification",
+  daily_checkin: "daily_checkin",
+  daily_checkin_out: "daily_checkin",
+  "daily check-in/out": "daily_checkin",
+  assign_tasks: "assign_tasks",
+  "assign tasks": "assign_tasks",
+  view_attendance: "view_attendance",
+  "view attendance": "view_attendance",
+  view_department_team: "view_department_team",
+  "view department team": "view_department_team",
+  attendance_regularization: "attendance_regularization",
+  "attendance regularization": "attendance_regularization",
+};
+
+const normalizePermissionKeys = (perms = []) => {
+  const keys = new Set();
+  (perms || []).forEach((p) => {
+    const raw = String(p || "").trim();
+    if (!raw) return;
+    const mapped = PERMISSION_ALIAS_MAP[raw.toLowerCase()];
+    keys.add(mapped || raw.toLowerCase().replace(/[^a-z0-9]+/g, "_"));
+  });
+  return Array.from(keys);
+};
+
 export class RoleController {
   static async getAllRoles(req, res) {
     try {
@@ -150,6 +227,12 @@ export class RoleController {
         counts: {
           all: allCount,
           ...categoryCounts,
+        },
+        summary: {
+          totalRoles: allCount,
+          activeRoles: roles.filter((r) => r.isActive).length,
+          inactiveRoles: roles.filter((r) => !r.isActive).length,
+          totalAssignedUsers: roles.reduce((s, r) => s + (r.assignedUsersCount || 0), 0),
         },
         categories: Object.keys(categoryCounts),
         roles,
@@ -679,7 +762,12 @@ export class RoleController {
         }).lean();
       }
 
-      const permissions = activeRole ? activeRole.permissions : [];
+      const customPerms = Array.isArray(user.permissions) ? user.permissions : null;
+      const rawPerms = customPerms || (activeRole ? activeRole.permissions : []);
+      const permissions =
+        user.role === "admin" && !customPerms && !activeRole
+          ? SYSTEM_PERMISSIONS.map((p) => p.name)
+          : rawPerms;
 
       return sendSuccessResponse(res, "User permissions fetched successfully", {
         user: {
@@ -698,11 +786,334 @@ export class RoleController {
           }
           : null,
         permissions,
+        permissionKeys: normalizePermissionKeys(permissions),
         hasPermission: (perm) => permissions.includes(perm),
       });
     } catch (error) {
       console.error("Get My Permissions Error:", error);
       return sendErrorResponse(res, 500, "Failed to fetch user permissions", error);
+    }
+  }
+
+  static async getUsersAndRoles(req, res) {
+    try {
+      const { search = "", role = "", status = "", page = 1, limit = 50 } = req.query;
+
+      const [allUsers, allRoles] = await Promise.all([
+        UserModel.find({ isUserDeleted: { $ne: true } })
+          .select("_id name firstName lastName email employeeId avatarUrl role customRole roleTitle permissions employeeStatus joiningDate lastActiveAt updatedAt createdAt")
+          .populate("customRole", "roleTitle slug roleScopeDescription category badgeColor icon permissions isActive")
+          .sort({ role: 1, createdAt: 1 })
+          .lean(),
+        RoleModel.find({ isDeleted: false })
+          .sort({ createdAt: 1 })
+          .lean(),
+      ]);
+
+      const roleByTitleMap = new Map();
+      allRoles.forEach((r) => {
+        if (r.roleTitle) roleByTitleMap.set(r.roleTitle.toLowerCase(), r);
+        if (r.slug) roleByTitleMap.set(r.slug.toLowerCase(), r);
+      });
+
+      const mappedUsers = allUsers.map((u) => {
+        const displayName =
+          u.name || `${u.firstName || ""} ${u.lastName || ""}`.trim() || "User";
+        const matchedRoleDoc =
+          u.customRole ||
+          (u.roleTitle ? roleByTitleMap.get(String(u.roleTitle).toLowerCase()) : null) ||
+          null;
+
+        const isAdmin = u.role === "admin";
+        const roleKey = matchedRoleDoc?.slug || (isAdmin ? "super_admin" : "employee");
+        const roleLabel =
+          matchedRoleDoc?.roleTitle ||
+          u.roleTitle ||
+          (isAdmin ? "Super Admin" : "Employee");
+        const roleColor =
+          matchedRoleDoc?.badgeColor || (isAdmin ? "#1B5B65" : "#64748B");
+        const roleIcon =
+          matchedRoleDoc?.icon || (isAdmin ? "crown" : "users");
+
+        let rawPermissions = [];
+        if (Array.isArray(u.permissions)) {
+          rawPermissions = u.permissions;
+        } else if (matchedRoleDoc && Array.isArray(matchedRoleDoc.permissions)) {
+          rawPermissions = matchedRoleDoc.permissions;
+        } else if (isAdmin) {
+          rawPermissions = SYSTEM_PERMISSIONS.map((p) => p.name);
+        } else {
+          rawPermissions = ["Daily Check-In/Out"];
+        }
+
+        const isUserActive = u.employeeStatus !== "Inactive" && u.employeeStatus !== "Terminated";
+        const lastActiveDate = u.lastActiveAt || u.updatedAt || u.createdAt;
+
+        return {
+          _id: u._id,
+          id: u._id,
+          name: displayName,
+          email: u.email,
+          employeeId: u.employeeId || null,
+          avatarUrl: u.avatarUrl || null,
+          systemRole: u.role,
+          roleId: matchedRoleDoc?._id || null,
+          role: roleKey,
+          roleKey,
+          roleLabel,
+          roleColor,
+          roleIcon,
+          permissions: normalizePermissionKeys(rawPermissions),
+          permissionLabels: rawPermissions,
+          hasCustomPermissions: Array.isArray(u.permissions),
+          status: isUserActive ? "Active" : "Inactive",
+          employeeStatus: u.employeeStatus || "Active",
+          joined: formatJoinedDate(u.joiningDate, u.createdAt),
+          lastActiveAt: lastActiveDate,
+          lastActive: formatRelativeTime(lastActiveDate),
+        };
+      });
+
+      const adminUsersCount = mappedUsers.filter((u) => u.systemRole === "admin").length;
+      const roleCards = [
+        {
+          key: "super_admin",
+          roleId: null,
+          label: "Super Admin",
+          description: "Full system access",
+          color: "#1B5B65",
+          icon: "crown",
+          count: adminUsersCount,
+        },
+        ...allRoles.map((r) => ({
+          key: r.slug || String(r._id),
+          roleId: r._id,
+          label: r.roleTitle,
+          description: r.roleScopeDescription || r.category || "Custom role access",
+          color: r.badgeColor || "#0284c7",
+          icon: r.icon || "shield",
+          count: mappedUsers.filter(
+            (u) =>
+              (u.roleId && String(u.roleId) === String(r._id)) ||
+              (u.roleLabel && u.roleLabel.toLowerCase() === r.roleTitle.toLowerCase())
+          ).length,
+        })),
+      ];
+
+      let filteredUsers = mappedUsers;
+
+      if (search && String(search).trim()) {
+        const q = String(search).trim().toLowerCase();
+        filteredUsers = filteredUsers.filter(
+          (u) =>
+            u.name.toLowerCase().includes(q) ||
+            u.email.toLowerCase().includes(q) ||
+            (u.employeeId && u.employeeId.toLowerCase().includes(q)) ||
+            u.roleLabel.toLowerCase().includes(q)
+        );
+      }
+
+      if (role && String(role).trim() && String(role).trim().toLowerCase() !== "all") {
+        const rTarget = String(role).trim().toLowerCase();
+        filteredUsers = filteredUsers.filter(
+          (u) =>
+            u.roleKey.toLowerCase() === rTarget ||
+            u.roleLabel.toLowerCase() === rTarget ||
+            u.systemRole.toLowerCase() === rTarget ||
+            (u.roleId && String(u.roleId).toLowerCase() === rTarget)
+        );
+      }
+
+      if (status && String(status).trim() && String(status).trim().toLowerCase() !== "all") {
+        const sTarget = String(status).trim().toLowerCase();
+        filteredUsers = filteredUsers.filter((u) => u.status.toLowerCase() === sTarget);
+      }
+
+      const pageNum = Math.max(1, parseInt(page, 10) || 1);
+      const limitNum = Math.max(1, parseInt(limit, 10) || 50);
+      const totalMatched = filteredUsers.length;
+      const paginatedUsers = filteredUsers.slice(
+        (pageNum - 1) * limitNum,
+        pageNum * limitNum
+      );
+
+      return sendSuccessResponse(res, "Users and roles fetched successfully", {
+        summary: {
+          totalUsers: mappedUsers.length,
+          activeUsers: mappedUsers.filter((u) => u.status === "Active").length,
+          inactiveUsers: mappedUsers.filter((u) => u.status === "Inactive").length,
+          totalRoles: allRoles.length,
+          superAdminCount: adminUsersCount,
+        },
+        roleCards,
+        roles: allRoles.map((r) => ({
+          ...r,
+          assignedUsersCount: mappedUsers.filter(
+            (u) =>
+              (u.roleId && String(u.roleId) === String(r._id)) ||
+              (u.roleLabel && u.roleLabel.toLowerCase() === r.roleTitle.toLowerCase())
+          ).length,
+        })),
+        availablePermissions: SYSTEM_PERMISSIONS,
+        pagination: {
+          total: totalMatched,
+          page: pageNum,
+          limit: limitNum,
+          totalPages: Math.ceil(totalMatched / limitNum) || 1,
+        },
+        users: paginatedUsers,
+      });
+    } catch (error) {
+      console.error("Get Users And Roles Error:", error);
+      return sendErrorResponse(res, 500, "Failed to fetch users and roles", error);
+    }
+  }
+
+  static async updateUserPermissions(req, res) {
+    try {
+      const { id } = req.params;
+      if (!mongoose.Types.ObjectId.isValid(id)) {
+        return sendBadRequestResponse(res, "Invalid user ID");
+      }
+
+      const user = await UserModel.findOne({ _id: id, isUserDeleted: { $ne: true } });
+      if (!user) {
+        return sendNotFoundResponse(res, "User not found");
+      }
+
+      const { permissions, privileges, roleId } = req.body;
+      const finalPerms = Array.isArray(permissions)
+        ? permissions
+        : Array.isArray(privileges)
+          ? privileges
+          : null;
+
+      if (!finalPerms && !roleId) {
+        return sendBadRequestResponse(
+          res,
+          "Permissions array or roleId is required"
+        );
+      }
+
+      if (roleId) {
+        if (!mongoose.Types.ObjectId.isValid(roleId)) {
+          return sendBadRequestResponse(res, "Invalid role ID");
+        }
+        const foundRole = await RoleModel.findOne({ _id: roleId, isDeleted: false });
+        if (!foundRole) {
+          return sendNotFoundResponse(res, "Target role not found");
+        }
+        user.customRole = foundRole._id;
+        user.roleTitle = foundRole.roleTitle;
+      }
+
+      const oldPermissions = Array.isArray(user.permissions) ? [...user.permissions] : [];
+      if (finalPerms) {
+        user.permissions = Array.from(
+          new Set(finalPerms.map((p) => String(p).trim()).filter(Boolean))
+        );
+      }
+
+      await user.save();
+
+      await recordAuditLog(req, {
+        action: "Updated User Permissions",
+        category: "Security",
+        description: `Updated permissions for ${user.name || user.email} (${(user.permissions || []).length} privileges)`,
+        targetResource: user.name || user.email,
+        diff: {
+          before: oldPermissions.length ? oldPermissions.join(", ") : "Inherited from role",
+          after: (user.permissions || []).join(", ") || "None",
+        },
+      });
+
+      return sendSuccessResponse(
+        res,
+        `Permissions updated for '${user.name || user.email}'`,
+        {
+          _id: user._id,
+          name: user.name,
+          email: user.email,
+          roleTitle: user.roleTitle,
+          customRole: user.customRole,
+          permissions: normalizePermissionKeys(user.permissions || []),
+          permissionLabels: user.permissions || [],
+        }
+      );
+    } catch (error) {
+      console.error("Update User Permissions Error:", error);
+      return sendErrorResponse(res, 500, "Failed to update user permissions", error);
+    }
+  }
+
+  static async toggleUserStatus(req, res) {
+    try {
+      const { id } = req.params;
+      if (!mongoose.Types.ObjectId.isValid(id)) {
+        return sendBadRequestResponse(res, "Invalid user ID");
+      }
+
+      const user = await UserModel.findOne({ _id: id, isUserDeleted: { $ne: true } });
+      if (!user) {
+        return sendNotFoundResponse(res, "User not found");
+      }
+
+      const currentlyActive =
+        user.employeeStatus !== "Inactive" && user.employeeStatus !== "Terminated";
+
+      let targetActive;
+      if (typeof req.body.isActive === "boolean") {
+        targetActive = req.body.isActive;
+      } else if (req.body.status !== undefined) {
+        const s = String(req.body.status).trim().toLowerCase();
+        targetActive = s === "active" || s === "true";
+      } else {
+        targetActive = !currentlyActive;
+      }
+
+      if (!targetActive && user.role === "admin") {
+        const activeAdmins = await UserModel.countDocuments({
+          role: "admin",
+          isUserDeleted: { $ne: true },
+          employeeStatus: { $nin: ["Inactive", "Terminated"] },
+        });
+        if (activeAdmins <= 1) {
+          return sendBadRequestResponse(
+            res,
+            "Cannot deactivate the last active Super Admin account."
+          );
+        }
+      }
+
+      const prevStatus = user.employeeStatus || "Active";
+      user.employeeStatus = targetActive ? "Active" : "Inactive";
+      await user.save();
+
+      await recordAuditLog(req, {
+        action: "User Access Status Changed",
+        category: "Security",
+        description: `Set access status of '${user.name || user.email}' to ${user.employeeStatus}`,
+        targetResource: user.name || user.email,
+        diff: {
+          before: prevStatus,
+          after: user.employeeStatus,
+        },
+      });
+
+      return sendSuccessResponse(
+        res,
+        `User '${user.name || user.email}' is now ${user.employeeStatus}.`,
+        {
+          _id: user._id,
+          name: user.name,
+          email: user.email,
+          status: user.employeeStatus,
+          employeeStatus: user.employeeStatus,
+        }
+      );
+    } catch (error) {
+      console.error("Toggle User Status Error:", error);
+      return sendErrorResponse(res, 500, "Failed to update user status", error);
     }
   }
 }

@@ -5,6 +5,7 @@ import LeaveModel from "../model/leave.model.js";
 import ShiftModel from "../model/shift.model.js";
 import ShiftRosterModel from "../model/shiftRoster.model.js";
 import UserModel from "../model/user.model.js";
+import DepartmentModel from "../model/department.model.js";
 import DesignationModel from "../model/designation.model.js";
 import AttendanceRuleModel from "../model/attendanceRule.model.js";
 import { recordAuditLog } from "../utils/auditLogger.js";
@@ -961,7 +962,7 @@ export class AttendanceController {
         if (modified) {
           await attendance.save();
           if (shouldNotifyResume && breakToNotify) {
-            sendBreakResumeNotification(attendance.employee, breakToNotify, attendance._id).catch(() => {});
+            sendBreakResumeNotification(attendance.employee, breakToNotify, attendance._id).catch(() => { });
           }
         }
       }
@@ -1311,7 +1312,7 @@ export class AttendanceController {
 
   static async getRegularizationInbox(req, res) {
     try {
-      const { status, search, page = 1, limit = 10 } = req.query;
+      const { status, search, correctionType, type, page = 1, limit = 10 } = req.query;
 
       const [allCount, pendingCount, approvedCount, rejectedCount] = await Promise.all([
         AttendanceRegularizationModel.countDocuments({}),
@@ -1327,16 +1328,40 @@ export class AttendanceController {
         rejected: rejectedCount,
       };
 
+      const totalForPct = allCount || 0;
+      const summary = {
+        totalCorrections: allCount,
+        all: allCount,
+        pending: pendingCount,
+        approved: approvedCount,
+        rejected: rejectedCount,
+        totalPercentage: totalForPct > 0 ? 100 : 0,
+        pendingPercentage: totalForPct > 0 ? Math.round((pendingCount / totalForPct) * 100) : 0,
+        approvedPercentage: totalForPct > 0 ? Math.round((approvedCount / totalForPct) * 100) : 0,
+        rejectedPercentage: totalForPct > 0 ? Math.round((rejectedCount / totalForPct) * 100) : 0,
+      };
+
       const filter = {};
       if (status && status.toLowerCase() !== "all") {
         filter.status = new RegExp(`^${status.trim()}$`, "i");
+      }
+
+      const typeFilter = correctionType || type;
+      if (typeFilter && String(typeFilter).trim() && String(typeFilter).trim().toLowerCase() !== "all") {
+        filter.correctionType = new RegExp(`^${String(typeFilter).trim()}$`, "i");
       }
 
       if (search && search.trim()) {
         const regex = new RegExp(search.trim(), "i");
 
         const matchingUsers = await UserModel.find({
-          $or: [{ name: regex }, { firstName: regex }, { lastName: regex }, { employeeId: regex }],
+          $or: [
+            { name: regex },
+            { firstName: regex },
+            { lastName: regex },
+            { employeeId: regex },
+            { email: regex },
+          ],
         }).select("_id");
 
         const userIds = matchingUsers.map((u) => u._id);
@@ -1350,7 +1375,9 @@ export class AttendanceController {
         ];
       }
 
-      const skip = (parseInt(page, 10) - 1) * parseInt(limit, 10);
+      const pageNum = Math.max(1, parseInt(page, 10) || 1);
+      const limitNum = Math.max(1, parseInt(limit, 10) || 10);
+      const skip = (pageNum - 1) * limitNum;
 
       const [requests, total] = await Promise.all([
         AttendanceRegularizationModel.find(filter)
@@ -1358,17 +1385,18 @@ export class AttendanceController {
           .populate("actionBy", "name firstName lastName email")
           .sort({ createdAt: -1 })
           .skip(skip)
-          .limit(parseInt(limit, 10)),
+          .limit(limitNum),
         AttendanceRegularizationModel.countDocuments(filter),
       ]);
 
       return sendSuccessResponse(res, "Regularization inbox retrieved successfully", {
+        summary,
         counters,
         pagination: {
           total,
-          page: parseInt(page, 10),
-          limit: parseInt(limit, 10),
-          totalPages: Math.ceil(total / parseInt(limit, 10)),
+          page: pageNum,
+          limit: limitNum,
+          totalPages: Math.ceil(total / limitNum) || 1,
         },
         requests,
       });
@@ -1589,7 +1617,7 @@ export class AttendanceController {
       if (modified) {
         await attendance.save();
         if (shouldNotifyResume && breakToNotify) {
-          sendBreakResumeNotification(attendance.employee, breakToNotify, attendance._id).catch(() => {});
+          sendBreakResumeNotification(attendance.employee, breakToNotify, attendance._id).catch(() => { });
         }
       }
 
@@ -1768,7 +1796,7 @@ export class AttendanceController {
       if (modified) {
         await attendance.save();
         if (shouldNotifyResume && breakToNotify) {
-          sendBreakResumeNotification(attendance.employee, breakToNotify, attendance._id).catch(() => {});
+          sendBreakResumeNotification(attendance.employee, breakToNotify, attendance._id).catch(() => { });
         }
       }
 
@@ -1974,28 +2002,17 @@ export class AttendanceController {
       const limitNum = Math.max(1, parseInt(limit, 10) || 10);
       const skip = (pageNum - 1) * limitNum;
 
-      const userFilter = {
+      const baseUserFilter = {
         role: "employee",
         isUserDeleted: { $ne: true },
         employeeStatus: { $ne: "Terminated" },
       };
 
       if (shift && mongoose.Types.ObjectId.isValid(shift)) {
-        userFilter.shift = new mongoose.Types.ObjectId(shift);
+        baseUserFilter.shift = new mongoose.Types.ObjectId(shift);
       }
 
-      if (search && String(search).trim()) {
-        const rgx = new RegExp(String(search).trim(), "i");
-        userFilter.$or = [
-          { name: rgx },
-          { firstName: rgx },
-          { lastName: rgx },
-          { email: rgx },
-          { employeeId: rgx },
-        ];
-      }
-
-      const allEmployees = await UserModel.find(userFilter)
+      const allEmployees = await UserModel.find(baseUserFilter)
         .select("name firstName lastName email employeeId avatarUrl designation shift")
         .populate("designation", "designationName")
         .populate("shift", "shiftName startTime endTime workHoursDisplay")
@@ -2114,6 +2131,8 @@ export class AttendanceController {
             _id: emp._id,
             employeeId: emp.employeeId || "N/A",
             name: displayName,
+            firstName: emp.firstName || "",
+            lastName: emp.lastName || "",
             email: emp.email,
             avatarUrl: emp.avatarUrl || null,
             designation: emp.designation?.designationName || "Employee",
@@ -2131,11 +2150,30 @@ export class AttendanceController {
       });
 
       let filteredRows = reportRows;
+
+      if (search && String(search).trim()) {
+        const cleanSearch = String(search).trim().toLowerCase();
+        filteredRows = filteredRows.filter((r) => {
+          const emp = r.employee || {};
+          return (
+            String(emp.name || "").toLowerCase().includes(cleanSearch) ||
+            String(emp.firstName || "").toLowerCase().includes(cleanSearch) ||
+            String(emp.lastName || "").toLowerCase().includes(cleanSearch) ||
+            String(emp.email || "").toLowerCase().includes(cleanSearch) ||
+            String(emp.employeeId || "").toLowerCase().includes(cleanSearch)
+          );
+        });
+      }
+
       if (status && status !== "All") {
         const cleanStatus = String(status).trim().toLowerCase();
-        filteredRows = reportRows.filter(
-          (r) => String(r.status).trim().toLowerCase() === cleanStatus
-        );
+        filteredRows = filteredRows.filter((r) => {
+          const rowStatus = String(r.status).trim().toLowerCase();
+          if (cleanStatus === "present") {
+            return rowStatus === "present" || rowStatus === "regularized";
+          }
+          return rowStatus === cleanStatus;
+        });
       }
 
       filteredRows.sort((a, b) => {
@@ -2161,6 +2199,20 @@ export class AttendanceController {
       const paginatedRecords = filteredRows.slice(skip, skip + limitNum);
 
       const sortedMonthDates = (monthAttendanceDates || []).filter(Boolean).sort();
+      const totalEmpCount = allEmployees.length;
+      const effectivePresent = presentCount + regularizedCount;
+      const presentPercentage = totalEmpCount
+        ? Math.round((effectivePresent / totalEmpCount) * 100)
+        : 0;
+      const absentPercentage = totalEmpCount
+        ? Math.round((absentCount / totalEmpCount) * 100)
+        : 0;
+      const onLeavePercentage = totalEmpCount
+        ? Math.round((onLeaveCount / totalEmpCount) * 100)
+        : 0;
+      const latePercentage = totalEmpCount
+        ? Math.round((lateCount / totalEmpCount) * 100)
+        : 0;
 
       return sendSuccessResponse(res, "Daily attendance report retrieved successfully", {
         date: targetDate,
@@ -2179,15 +2231,21 @@ export class AttendanceController {
           datesWithAttendance: sortedMonthDates,
         },
         summary: {
-          totalEmployees: allEmployees.length,
-          present: presentCount + regularizedCount,
+          all: totalEmpCount,
+          totalEmployees: totalEmpCount,
+          present: effectivePresent,
           late: lateCount,
           halfDay: halfDayCount,
           onLeave: onLeaveCount,
           absent: absentCount,
           regularized: regularizedCount,
-          attendancePercentage: allEmployees.length
-            ? Math.round(((presentCount + lateCount + regularizedCount) / allEmployees.length) * 100)
+          totalPercentage: totalEmpCount > 0 ? 100 : 0,
+          presentPercentage,
+          absentPercentage,
+          onLeavePercentage,
+          latePercentage,
+          attendancePercentage: totalEmpCount
+            ? Math.round(((presentCount + lateCount + regularizedCount) / totalEmpCount) * 100)
             : 0,
         },
         pagination: {
@@ -2422,6 +2480,8 @@ export class AttendanceController {
         date,
         month,
         year,
+        department,
+        departmentId,
       } = req.query;
 
       const now = new Date();
@@ -2458,6 +2518,27 @@ export class AttendanceController {
         employeeStatus: { $ne: "Terminated" },
       };
 
+      const rawDept = String(departmentId || department || "")
+        .replace(/^Dept:\s*/i, "")
+        .trim();
+      if (
+        rawDept &&
+        rawDept.toLowerCase() !== "all" &&
+        rawDept.toLowerCase() !== "all departments"
+      ) {
+        if (mongoose.Types.ObjectId.isValid(rawDept)) {
+          employeeBaseFilter.department = rawDept;
+        } else {
+          const foundDept = await DepartmentModel.findOne({
+            departmentName: new RegExp(`^${rawDept.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "i"),
+            isDeleted: false,
+          }).select("_id");
+          if (foundDept) {
+            employeeBaseFilter.department = foundDept._id;
+          }
+        }
+      }
+
       const allActiveEmployees = await UserModel.find(employeeBaseFilter)
         .select("_id name")
         .lean();
@@ -2477,13 +2558,15 @@ export class AttendanceController {
         })
           .populate("shift", "shiftName startTime endTime")
           .lean(),
-        LeaveModel.countDocuments({
+        LeaveModel.find({
           employee: { $in: employeeIds },
           status: "Approved",
           fromDate: { $lte: targetDate },
           toDate: { $gte: targetDate },
           isDeleted: { $ne: true },
-        }),
+        })
+          .select("employee")
+          .lean(),
         AttendanceModel.aggregate([
           {
             $match: {
@@ -2506,24 +2589,52 @@ export class AttendanceController {
         }),
       ]);
 
+      const todayAttMap = new Map();
+      todayAttendances.forEach((att) => {
+        todayAttMap.set(String(att.employee), att);
+      });
+
+      const todayLeaveSet = new Set(todayLeaves.map((lv) => String(lv.employee)));
+
       let todayPresent = 0;
       let todayLate = 0;
       let todayHalfDay = 0;
+      let todayOnLeave = 0;
       let todayRegularized = 0;
+      let todayAbsent = 0;
 
-      todayAttendances.forEach((att) => {
-        const st = String(att.status || "").trim();
+      allActiveEmployees.forEach((emp) => {
+        const empIdStr = String(emp._id);
+        const att = todayAttMap.get(empIdStr);
+        let st = "Absent";
+        if (att) {
+          st = String(att.status || (att.checkInTime ? "Present" : "Absent")).trim();
+        } else if (todayLeaveSet.has(empIdStr)) {
+          st = "On Leave";
+        }
         if (st === "Present") todayPresent++;
         else if (st === "Late") todayLate++;
         else if (st === "Half Day") todayHalfDay++;
+        else if (st === "On Leave") todayOnLeave++;
         else if (st === "Regularized") todayRegularized++;
+        else todayAbsent++;
       });
 
-      const todayOnLeave = todayLeaves;
-      const recordedCount = todayPresent + todayLate + todayHalfDay + todayRegularized;
-      const todayAbsent = Math.max(0, totalEmployeesCount - (recordedCount + todayOnLeave));
+      const effectiveTodayPresent = todayPresent + todayRegularized;
       const todayAttendanceRate = totalEmployeesCount
         ? Math.round(((todayPresent + todayLate + todayRegularized) / totalEmployeesCount) * 100)
+        : 0;
+      const todayPresentPercentage = totalEmployeesCount
+        ? Math.round((effectiveTodayPresent / totalEmployeesCount) * 100)
+        : 0;
+      const todayAbsentPercentage = totalEmployeesCount
+        ? Math.round((todayAbsent / totalEmployeesCount) * 100)
+        : 0;
+      const todayOnLeavePercentage = totalEmployeesCount
+        ? Math.round((todayOnLeave / totalEmployeesCount) * 100)
+        : 0;
+      const todayLatePercentage = totalEmployeesCount
+        ? Math.round((todayLate / totalEmployeesCount) * 100)
         : 0;
 
       let monthTotalRecords = 0;
@@ -2552,13 +2663,21 @@ export class AttendanceController {
         formattedDate: formattedToday,
         month: monthLabel,
         today: {
+          all: totalEmployeesCount,
           totalEmployees: totalEmployeesCount,
-          present: todayPresent + todayRegularized,
+          present: effectiveTodayPresent,
           late: todayLate,
           halfDay: todayHalfDay,
           onLeave: todayOnLeave,
           absent: todayAbsent,
           regularized: todayRegularized,
+          totalPercentage: totalEmployeesCount > 0 ? 100 : 0,
+          presentPercentage: todayPresentPercentage,
+          absentPercentage: todayAbsentPercentage,
+          onLeavePercentage: todayOnLeavePercentage,
+          latePercentage: todayLatePercentage,
+          absentRate: todayAbsentPercentage,
+          onLeaveRate: todayOnLeavePercentage,
           attendanceRate: todayAttendanceRate,
         },
         monthly: {

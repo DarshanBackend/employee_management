@@ -9,6 +9,8 @@ import UserModel from "../model/user.model.js";
 import DepartmentModel from "../model/department.model.js";
 import DesignationModel from "../model/designation.model.js";
 import AttendanceModel from "../model/attendance.model.js";
+import LeaveModel from "../model/leave.model.js";
+import "../model/leaveType.model.js";
 import PayrollRunModel from "../model/payrollRun.model.js";
 import { recordAuditLog } from "../utils/auditLogger.js";
 import { notifyUser, notifyAdmins } from "../utils/notification.util.js";
@@ -27,17 +29,204 @@ const MONTH_NAMES = [
 const escapeRegex = (str = "") =>
   String(str).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
+const normalizeCycleInput = (cycle, month, year) => {
+  const now = new Date();
+  const currentMonthName = MONTH_NAMES[now.getMonth()];
+  const currentYearNum = now.getFullYear();
+
+  let targetMonth = month || null;
+  let targetYear = year ? parseInt(year, 10) : null;
+
+  if (cycle && typeof cycle === "string" && cycle.trim()) {
+    const rawCycle = cycle.trim();
+    const isoMatch = rawCycle.match(/^(\d{4})-(\d{1,2})$/);
+    if (isoMatch) {
+      const mIdx = parseInt(isoMatch[2], 10) - 1;
+      if (mIdx >= 0 && mIdx < 12) {
+        targetMonth = MONTH_NAMES[mIdx];
+      }
+      targetYear = parseInt(isoMatch[1], 10) || currentYearNum;
+    } else {
+      const parts = rawCycle.split(/\s+/);
+      if (parts.length >= 2) {
+        targetMonth = parts[0];
+        targetYear = parseInt(parts[1], 10) || currentYearNum;
+      } else {
+        targetMonth = parts[0];
+      }
+    }
+  }
+
+  targetMonth = targetMonth || currentMonthName;
+  targetYear = targetYear || currentYearNum;
+
+  let matchedMonthIdx = MONTH_NAMES.findIndex(
+    (m) => m.toLowerCase() === String(targetMonth).trim().toLowerCase()
+  );
+  if (matchedMonthIdx < 0) {
+    matchedMonthIdx = MONTH_NAMES.findIndex(
+      (m) => m.slice(0, 3).toLowerCase() === String(targetMonth).trim().slice(0, 3).toLowerCase()
+    );
+  }
+  if (matchedMonthIdx >= 0) {
+    targetMonth = MONTH_NAMES[matchedMonthIdx];
+  }
+
+  const monthIdx = matchedMonthIdx >= 0 ? matchedMonthIdx : now.getMonth();
+  const paddedMonth = String(monthIdx + 1).padStart(2, "0");
+  const monthPrefix = `${targetYear}-${paddedMonth}`;
+  const cycleName = `${targetMonth} ${targetYear}`;
+
+  return { targetMonth, targetYear, monthIdx, monthPrefix, cycleName };
+};
+
+const getCycleWorkingDays = (yearNum, monthIdx, settings) => {
+  const yr = Number(yearNum) || new Date().getFullYear();
+  const mo = typeof monthIdx === "number" && monthIdx >= 0 && monthIdx < 12 ? monthIdx : new Date().getMonth();
+  const actualDays = new Date(yr, mo + 1, 0).getDate();
+  const basis = settings?.payCycleAndSchedule?.calculateOnBasis || "Actual Calendar Days";
+
+  if (basis === "30 Days Fixed") {
+    return 30;
+  }
+
+  if (basis === "Working Days (Excl. Weekends)") {
+    let workingDays = 0;
+    for (let d = 1; d <= actualDays; d += 1) {
+      const dow = new Date(yr, mo, d).getDay();
+      if (dow !== 0 && dow !== 6) {
+        workingDays += 1;
+      }
+    }
+    return workingDays;
+  }
+
+  return actualDays;
+};
+
+const getStandardCalcOptions = (settings, extra = {}) => ({
+  includePt: Boolean(settings?.statutoryCompliance?.professionalTax?.enabled),
+  includeTds: Boolean(settings?.statutoryCompliance?.taxDeductedAtSource?.enabled),
+  ...extra,
+});
+
+const calculateMonthlyTdsFromSlabs = (monthlySalary) => {
+  const validMonthly = Number(monthlySalary) > 0 ? Number(monthlySalary) : 0;
+  if (validMonthly <= 0) return 0;
+
+  const annualGross = validMonthly * 12;
+  const standardDeduction = 75000;
+  const annualTaxable = Math.max(0, annualGross - standardDeduction);
+
+  if (annualTaxable <= 700000) {
+    return 0;
+  }
+
+  let annualTax = 0;
+  if (annualTaxable > 300000) {
+    annualTax += Math.min(annualTaxable - 300000, 400000) * 0.05;
+  }
+  if (annualTaxable > 700000) {
+    annualTax += Math.min(annualTaxable - 700000, 300000) * 0.1;
+  }
+  if (annualTaxable > 1000000) {
+    annualTax += Math.min(annualTaxable - 1000000, 200000) * 0.15;
+  }
+  if (annualTaxable > 1200000) {
+    annualTax += Math.min(annualTaxable - 1200000, 300000) * 0.2;
+  }
+  if (annualTaxable > 1500000) {
+    annualTax += (annualTaxable - 1500000) * 0.3;
+  }
+
+  const withCess = annualTax * 1.04;
+  return Math.round(withCess / 12);
+};
+
+const getEmployeePayableDays = async (employeeId, monthPrefix, totalWorkingDays = 30) => {
+  const [yrStr, moStr] = monthPrefix.split("-");
+  const yr = parseInt(yrStr, 10);
+  const mo = parseInt(moStr, 10);
+  const daysInMonth = !isNaN(yr) && !isNaN(mo) ? new Date(yr, mo, 0).getDate() : 30;
+  const monthStartStr = `${monthPrefix}-01`;
+  const monthEndStr = `${monthPrefix}-${String(daysInMonth).padStart(2, "0")}`;
+
+  const [attendanceRecords, approvedLeaves] = await Promise.all([
+    AttendanceModel.find({
+      employee: employeeId,
+      date: { $regex: `^${monthPrefix}` },
+    })
+      .select("status")
+      .lean(),
+    LeaveModel.find({
+      employee: employeeId,
+      status: "Approved",
+      isDeleted: { $ne: true },
+      fromDate: { $lte: monthEndStr },
+      toDate: { $gte: monthStartStr },
+    })
+      .populate("leaveType", "leaveTypeName isPaid")
+      .lean(),
+  ]);
+
+  let unpaidLeaveDays = 0;
+  for (const lv of approvedLeaves || []) {
+    const lvName = String(lv.leaveType?.leaveTypeName || lv.leaveTypeName || "");
+    const isUnpaid = lv.leaveType?.isPaid === false || /unpaid|lop|loss of pay/i.test(lvName);
+    if (!isUnpaid) continue;
+
+    if (lv.isHalfDay) {
+      unpaidLeaveDays += 0.5;
+      continue;
+    }
+
+    const start = lv.fromDate > monthStartStr ? lv.fromDate : monthStartStr;
+    const end = lv.toDate < monthEndStr ? lv.toDate : monthEndStr;
+    const startDate = new Date(`${start}T00:00:00Z`);
+    const endDate = new Date(`${end}T00:00:00Z`);
+    if (!isNaN(startDate.getTime()) && !isNaN(endDate.getTime()) && endDate >= startDate) {
+      unpaidLeaveDays += Math.round((endDate - startDate) / (1000 * 60 * 60 * 24)) + 1;
+    }
+  }
+
+  let daysWorked = totalWorkingDays;
+  if (attendanceRecords && attendanceRecords.length >= 15) {
+    let presentCount = 0;
+    attendanceRecords.forEach((att) => {
+      if (["Present", "Late", "Regularized"].includes(att.status)) {
+        presentCount += 1;
+      } else if (att.status === "Half Day") {
+        presentCount += 0.5;
+      }
+    });
+    daysWorked = Math.min(totalWorkingDays, Math.max(0, Math.round(presentCount - unpaidLeaveDays)));
+  } else {
+    let explicitAbsent = 0;
+    (attendanceRecords || []).forEach((att) => {
+      if (att.status === "Absent") explicitAbsent += 1;
+      else if (att.status === "Half Day") explicitAbsent += 0.5;
+    });
+    daysWorked = Math.min(
+      totalWorkingDays,
+      Math.max(0, Math.round(totalWorkingDays - explicitAbsent - unpaidLeaveDays))
+    );
+  }
+
+  return { daysWorked, totalWorkingDays, unpaidLeaveDays };
+};
+
 const getPayrollDropdownOptions = async (selectedYear = null) => {
   const currentYear = new Date().getFullYear();
   const baseYear = selectedYear && !isNaN(Number(selectedYear)) ? Number(selectedYear) : currentYear;
 
-  const [activeDepartments, existingYears, existingCycles] = await Promise.all([
-    DepartmentModel.find({ isDeleted: false, status: "Active" })
-      .select("_id departmentName")
+  const [activeDepartments, existingYears, existingCycles, attendanceDates] = await Promise.all([
+    DepartmentModel.find({ isDeleted: false })
+      .select("_id departmentName status")
       .sort({ departmentName: 1 })
       .lean(),
     PayrollRunModel.distinct("year"),
     PayrollRunModel.distinct("cycle"),
+    AttendanceModel.distinct("date"),
   ]);
 
   const departments = [
@@ -48,10 +237,14 @@ const getPayrollDropdownOptions = async (selectedYear = null) => {
     })),
   ];
 
-  const yearSet = new Set([currentYear - 1, currentYear, currentYear + 1, baseYear]);
+  const yearSet = new Set([currentYear, baseYear]);
   (existingYears || []).forEach((y) => {
     const num = Number(y);
     if (!isNaN(num) && num > 1900) yearSet.add(num);
+  });
+  (attendanceDates || []).forEach((d) => {
+    const yr = Number(String(d || "").slice(0, 4));
+    if (!isNaN(yr) && yr > 1900) yearSet.add(yr);
   });
   const years = Array.from(yearSet).sort((a, b) => b - a);
 
@@ -110,7 +303,7 @@ export const computeSalaryForEmployee = (monthlySalary, settings, options = {}) 
     hraPercentage = null,
   } = options;
 
-  const validMonthlySalary = Number(monthlySalary) > 0 ? Number(monthlySalary) : 45000;
+  const validMonthlySalary = Number(monthlySalary) > 0 ? Number(monthlySalary) : 0;
   const annualCtc = validMonthlySalary * 12;
 
   const basicSalaryPercent = basicSalaryPercentage ?? (settings?.salaryComponents?.basicSalaryPercentage ?? 50);
@@ -124,7 +317,7 @@ export const computeSalaryForEmployee = (monthlySalary, settings, options = {}) 
   const pfSettings = settings?.statutoryCompliance?.providentFund;
   let providentFund = 0;
   let providentFundEmployer = 0;
-  if (pfSettings?.enabled) {
+  if (validMonthlySalary > 0 && pfSettings?.enabled) {
     const pfRate = (pfSettings.employeeContributionRate ?? 12) / 100;
     const pfEmployerRate = (pfSettings.employerContributionRate ?? 12) / 100;
     providentFund = Math.round(basicSalary * pfRate);
@@ -135,7 +328,7 @@ export const computeSalaryForEmployee = (monthlySalary, settings, options = {}) 
   let employeeStateInsurance = 0;
   let employeeStateInsuranceEmployer = 0;
   const wageCeiling = esiSettings?.wageCeiling ?? 21000;
-  if (esiSettings?.enabled && validMonthlySalary <= wageCeiling) {
+  if (validMonthlySalary > 0 && esiSettings?.enabled && validMonthlySalary <= wageCeiling) {
     const esiRate = (esiSettings.employeeContributionRate ?? 0.75) / 100;
     const esiEmployerRate = (esiSettings.employerContributionRate ?? 3.25) / 100;
     employeeStateInsurance = Math.round(validMonthlySalary * esiRate);
@@ -144,14 +337,14 @@ export const computeSalaryForEmployee = (monthlySalary, settings, options = {}) 
 
   const ptSettings = settings?.statutoryCompliance?.professionalTax;
   let professionalTax = 0;
-  if (includePt && ptSettings?.enabled) {
+  if (validMonthlySalary > 0 && includePt && ptSettings?.enabled) {
     professionalTax = ptSettings.monthlyAmount ?? 200;
   }
 
   const tdsSettings = settings?.statutoryCompliance?.taxDeductedAtSource;
   let taxDeductedAtSource = 0;
-  if (includeTds && tdsSettings?.enabled) {
-    taxDeductedAtSource = Math.round(validMonthlySalary * 0.02);
+  if (validMonthlySalary > 0 && includeTds && tdsSettings?.enabled) {
+    taxDeductedAtSource = calculateMonthlyTdsFromSlabs(validMonthlySalary);
   }
 
   let leaveDeductions = 0;
@@ -654,15 +847,14 @@ export class PayrollController {
         const deptName = emp.department?.departmentName || "Development";
         const grade = `Grade SB-${String(idx + 1).padStart(2, "0")}`;
 
-        const monthlySalary = 50000;
+        const monthlySalary = emp.salary && emp.salary > 0 ? emp.salary : 0;
         const annualCtc = monthlySalary * 12;
 
-        const computed = computeSalaryForEmployee(monthlySalary, settings, {
-          includePt: true,
-          includeTds: false,
-          basicSalaryPercentage: 50,
-          hraPercentage: 40,
-        });
+        const computed = computeSalaryForEmployee(
+          monthlySalary,
+          settings,
+          getStandardCalcOptions(settings, { includeTds: false })
+        );
         const totalDeductions = computed.deductions.totalDeductions;
         const estimatedMonthlyInHand = computed.netPay;
 
@@ -726,169 +918,317 @@ export class PayrollController {
     }
   }
 
-  static async getPreRunCalculations(req, res) {
-    try {
-      const { cycle, month, year, department } = req.query;
+  static async buildPreRunData(req) {
+    const { cycle, month, year, department, search } = req.query;
 
-      const monthNames = [
-        "January", "February", "March", "April", "May", "June",
-        "July", "August", "September", "October", "November", "December"
-      ];
+    const {
+      targetMonth,
+      targetYear,
+      monthIdx,
+      monthPrefix,
+      cycleName,
+    } = normalizeCycleInput(cycle, month, year);
 
-      const now = new Date();
-      const currentMonthName = monthNames[now.getMonth()];
-      const currentYearNum = now.getFullYear();
+    const employeeFilter = {
+      role: "employee",
+      isUserDeleted: { $ne: true },
+      employeeStatus: { $ne: "Terminated" },
+    };
 
-      let targetMonth = month || null;
-      let targetYear = year ? parseInt(year, 10) : null;
-
-      if (cycle && typeof cycle === "string" && cycle.trim()) {
-        const parts = cycle.trim().split(" ");
-        if (parts.length >= 2) {
-          targetMonth = parts[0];
-          targetYear = parseInt(parts[1], 10) || currentYearNum;
-        } else {
-          targetMonth = parts[0];
+    let resolvedDeptId = null;
+    if (department && department.toLowerCase() !== "all") {
+      if (mongoose.Types.ObjectId.isValid(department)) {
+        resolvedDeptId = department;
+        employeeFilter.department = department;
+      } else {
+        const foundDept = await DepartmentModel.findOne({
+          departmentName: new RegExp(`^${escapeRegex(department.trim())}$`, "i"),
+          isDeleted: false,
+        });
+        if (foundDept) {
+          resolvedDeptId = foundDept._id;
+          employeeFilter.department = foundDept._id;
         }
       }
+    }
 
-      targetMonth = targetMonth || currentMonthName;
-      targetYear = targetYear || currentYearNum;
+    const runQuery = { cycle: cycleName };
+    if (resolvedDeptId) {
+      runQuery.$or = [{ department: resolvedDeptId }, { department: null }];
+    }
 
-      const cycleName = `${targetMonth} ${targetYear}`;
-      const availableCycles = monthNames.map((m) => `${m} ${targetYear}`);
+    const daysInCalendarMonth = new Date(targetYear, monthIdx + 1, 0).getDate();
+    const monthStartStr = `${monthPrefix}-01`;
+    const monthEndStr = `${monthPrefix}-${String(daysInCalendarMonth).padStart(2, "0")}`;
 
-      const employeeFilter = {
-        role: "employee",
-        isUserDeleted: { $ne: true },
-        employeeStatus: { $ne: "Terminated" },
-      };
-
-      if (department && department.toLowerCase() !== "all") {
-        if (mongoose.Types.ObjectId.isValid(department)) {
-          employeeFilter.department = department;
-        } else {
-          const foundDept = await DepartmentModel.findOne({
-            departmentName: new RegExp(`^${department.trim()}$`, "i"),
-            isDeleted: false,
-          });
-          if (foundDept) {
-            employeeFilter.department = foundDept._id;
-          }
-        }
-      }
-
-      const employees = await UserModel.find(employeeFilter)
+    const [
+      employees,
+      settings,
+      dropdowns,
+      totalPayrollRuns,
+      existingRuns,
+      attendanceCountForMonth,
+      pendingLeavesInMonth,
+    ] = await Promise.all([
+      UserModel.find(employeeFilter)
         .select("-password -otp")
         .populate("department", "departmentName")
         .populate("designation", "designationName")
-        .sort({ createdAt: 1 });
+        .sort({ createdAt: 1 }),
+      getOrCreatePayrollSetting(req.user?._id),
+      getPayrollDropdownOptions(targetYear),
+      PayrollRunModel.countDocuments({}),
+      PayrollRunModel.find(runQuery)
+        .sort({ updatedAt: -1, createdAt: -1 })
+        .lean(),
+      AttendanceModel.countDocuments({
+        date: { $regex: `^${monthPrefix}` },
+      }),
+      LeaveModel.countDocuments({
+        isDeleted: { $ne: true },
+        status: "Pending",
+        fromDate: { $lte: monthEndStr },
+        toDate: { $gte: monthStartStr },
+      }),
+    ]);
 
-      const settings = await getOrCreatePayrollSetting(req.user?._id);
+    const availableCyclesSet = new Set([
+      ...MONTH_NAMES.map((m) => `${m} ${targetYear}`),
+      ...(dropdowns?.cycles || []),
+    ]);
+    const availableCycles = Array.from(availableCyclesSet);
 
-      const monthIdx = monthNames.indexOf(targetMonth);
-      const paddedMonth = String(monthIdx >= 0 ? monthIdx + 1 : 4).padStart(2, "0");
-      const monthPrefix = `${targetYear}-${paddedMonth}`;
+    const statusPriority = {
+      Paid: 4,
+      Generated: 3,
+      Rejected: 2,
+      Ready: 1,
+    };
+    const existingPayslipByEmp = new Map();
+    let matchedRun = null;
 
-      const totalWorkingDays = 22;
-
-      let grossTotal = 0;
-      let totalDeductions = 0;
-      let netDisbursement = 0;
-
-      const calculatedEmployees = await Promise.all(
-        employees.map(async (emp, idx) => {
-          const deptName = emp.department?.departmentName || "General";
-          const monthlySalary = emp.salary && emp.salary > 0 ? emp.salary : 45000;
-
-          const attendanceRecords = await AttendanceModel.find({
-            employee: emp._id,
-            date: { $regex: `^${monthPrefix}` },
-          });
-
-          let daysWorked = totalWorkingDays;
-          if (attendanceRecords && attendanceRecords.length >= 15) {
-            let presentCount = 0;
-            attendanceRecords.forEach((att) => {
-              if (["Present", "Late", "Regularized"].includes(att.status)) {
-                presentCount += 1;
-              } else if (att.status === "Half Day") {
-                presentCount += 0.5;
-              }
-            });
-            daysWorked = Math.min(totalWorkingDays, Math.max(1, Math.round(presentCount)));
-          } else {
-            daysWorked = totalWorkingDays;
+    for (const r of existingRuns || []) {
+      if (!matchedRun) {
+        if (resolvedDeptId) {
+          if (r.department && String(r.department) === String(resolvedDeptId)) {
+            matchedRun = r;
+          } else if (!r.department) {
+            matchedRun = r;
           }
-
-          const computed = computeSalaryForEmployee(monthlySalary, settings, {
-            daysWorked,
-            totalWorkingDays,
-            includePt: false,
-            basicSalaryPercentage: 50,
-            hraPercentage: 40,
+        } else if (!r.department) {
+          matchedRun = r;
+        }
+      }
+      for (const p of r.payslips || []) {
+        const empKey = String(p.employee);
+        const prev = existingPayslipByEmp.get(empKey);
+        const prevScore = statusPriority[prev?.status] || 0;
+        const nextScore = statusPriority[p.status] || 0;
+        if (!prev || nextScore > prevScore) {
+          existingPayslipByEmp.set(empKey, {
+            ...p,
+            payrollRunId: r._id,
           });
+        }
+      }
+    }
+    if (!matchedRun && existingRuns?.length) {
+      matchedRun = existingRuns[0];
+    }
 
-          const empDeductions = computed.deductions.totalDeductions;
-          const netPay = computed.netPay;
+    const totalWorkingDays = getCycleWorkingDays(targetYear, monthIdx, settings);
 
-          grossTotal += monthlySalary;
-          totalDeductions += empDeductions;
-          netDisbursement += netPay;
+    let grossTotal = 0;
+    let totalDeductions = 0;
+    let netDisbursement = 0;
+    let totalPf = 0;
+    let totalEsi = 0;
+    let totalPt = 0;
+    let totalTds = 0;
+    let totalLeaveDeductions = 0;
 
-          return {
-            _id: emp._id,
-            employeeId: emp.employeeId || `EMP${String(idx + 1).padStart(3, "0")}`,
-            name: emp.name,
-            avatarUrl: emp.avatarUrl,
-            department: deptName,
-            departmentId: emp.department?._id || null,
-            designation: emp.designation?.designationName || "Employee",
-            days: `${daysWorked}/${totalWorkingDays}`,
+    const allCalculated = await Promise.all(
+      employees.map(async (emp, idx) => {
+        const deptName = emp.department?.departmentName || "General";
+        const desigName = emp.designation?.designationName || "Employee";
+        const monthlySalary = emp.salary && emp.salary > 0 ? emp.salary : 0;
+
+        const { daysWorked, unpaidLeaveDays } = await getEmployeePayableDays(
+          emp._id,
+          monthPrefix,
+          totalWorkingDays
+        );
+
+        const computed = computeSalaryForEmployee(
+          monthlySalary,
+          settings,
+          getStandardCalcOptions(settings, {
             daysWorked,
             totalWorkingDays,
-            grossPay: monthlySalary,
-            deductions: empDeductions,
-            netPay,
-            status: "Ready",
-            breakdown: {
-              basicSalary: computed.earnings.basicSalary,
-              hra: computed.earnings.hra,
-              specialAllowance: computed.earnings.specialAllowance,
-              pf: computed.deductions.providentFund,
-              esi: computed.deductions.employeeStateInsurance,
-              pt: computed.deductions.professionalTax,
-              tds: computed.deductions.taxDeductedAtSource,
-              leaveDeduction: computed.deductions.leaveDeductions,
-            },
-          };
-        })
-      );
+            unpaidLeaveDays,
+          })
+        );
 
-      return sendSuccessResponse(res, "Pre-run calculations fetched successfully", {
-        cycle: cycleName,
-        month: targetMonth,
-        year: targetYear,
-        availableCycles,
-        indicators: {
-          attendanceSynchronized: true,
-          leavesAccounted: true,
-          taxSlabsCalculated: true,
-        },
-        summary: {
-          grossTotal,
-          totalDeductions,
-          netDisbursement,
-          totalEmployees: calculatedEmployees.length,
-          grossTotalDisplay: `₹${grossTotal.toLocaleString("en-IN")}`,
-          totalDeductionsDisplay: `₹${totalDeductions.toLocaleString("en-IN")}`,
-          netDisbursementDisplay: `₹${netDisbursement.toLocaleString("en-IN")}`,
-        },
-        employees: calculatedEmployees,
-      });
+        const empDeductions = computed.deductions.totalDeductions;
+        const netPay = computed.netPay;
+        const existingPayslip = existingPayslipByEmp.get(String(emp._id));
+
+        return {
+          _id: emp._id,
+          employeeId: emp.employeeId || `EMP${String(idx + 1).padStart(3, "0")}`,
+          name: emp.name,
+          avatarUrl: emp.avatarUrl,
+          department: deptName,
+          departmentId: emp.department?._id || null,
+          designation: desigName,
+          days: `${daysWorked}/${totalWorkingDays}`,
+          daysWorked,
+          totalWorkingDays,
+          grossPay: monthlySalary,
+          deductions: empDeductions,
+          netPay,
+          status: existingPayslip?.status || "Ready",
+          payslipId: existingPayslip?._id || null,
+          payrollRunId: existingPayslip?.payrollRunId || matchedRun?._id || null,
+          breakdown: {
+            basicSalary: computed.earnings.basicSalary,
+            hra: computed.earnings.hra,
+            specialAllowance: computed.earnings.specialAllowance,
+            pf: computed.deductions.providentFund,
+            esi: computed.deductions.employeeStateInsurance,
+            pt: computed.deductions.professionalTax,
+            tds: computed.deductions.taxDeductedAtSource,
+            leaveDeduction: computed.deductions.leaveDeductions,
+          },
+        };
+      })
+    );
+
+    let calculatedEmployees = allCalculated;
+    if (search && String(search).trim()) {
+      const q = String(search).trim().toLowerCase();
+      calculatedEmployees = allCalculated.filter(
+        (emp) =>
+          (emp.name || "").toLowerCase().includes(q) ||
+          (emp.employeeId || "").toLowerCase().includes(q) ||
+          (emp.department || "").toLowerCase().includes(q) ||
+          (emp.designation || "").toLowerCase().includes(q)
+      );
+    }
+
+    let executedEmployeesCount = 0;
+    let pendingEmployeesCount = 0;
+
+    calculatedEmployees.forEach((emp) => {
+      grossTotal += emp.grossPay || 0;
+      totalDeductions += emp.deductions || 0;
+      netDisbursement += emp.netPay || 0;
+      totalPf += emp.breakdown?.pf || 0;
+      totalEsi += emp.breakdown?.esi || 0;
+      totalPt += emp.breakdown?.pt || 0;
+      totalTds += emp.breakdown?.tds || 0;
+      totalLeaveDeductions += emp.breakdown?.leaveDeduction || 0;
+      if (emp.status === "Ready") pendingEmployeesCount += 1;
+      else executedEmployeesCount += 1;
+    });
+
+    const indicators = {
+      attendanceSynchronized: attendanceCountForMonth > 0 || Boolean(matchedRun),
+      leavesAccounted: pendingLeavesInMonth === 0,
+      taxSlabsCalculated:
+        Boolean(settings) &&
+        calculatedEmployees.some((e) => e.grossPay > 0) &&
+        Boolean(
+          settings.statutoryCompliance?.providentFund?.enabled ||
+          settings.statutoryCompliance?.employeeStateInsurance?.enabled ||
+          settings.statutoryCompliance?.professionalTax?.enabled ||
+          settings.statutoryCompliance?.taxDeductedAtSource?.enabled
+        ),
+    };
+
+    return {
+      cycle: cycleName,
+      month: targetMonth,
+      year: targetYear,
+      isPayrollExecuted: Boolean(matchedRun),
+      existingRunId: matchedRun?._id || null,
+      existingRunStatus: matchedRun?.status || null,
+      availableCycles,
+      dropdowns,
+      indicators,
+      summary: {
+        grossTotal,
+        totalDeductions,
+        netDisbursement,
+        totalEmployees: calculatedEmployees.length,
+        executedEmployeesCount,
+        pendingEmployeesCount,
+        totalPayrollRuns,
+        totalPf,
+        totalEsi,
+        totalPt,
+        totalTds,
+        totalLeaveDeductions,
+        grossTotalDisplay: `₹${grossTotal.toLocaleString("en-IN")}`,
+        totalDeductionsDisplay: `₹${totalDeductions.toLocaleString("en-IN")}`,
+        netDisbursementDisplay: `₹${netDisbursement.toLocaleString("en-IN")}`,
+      },
+      employees: calculatedEmployees,
+    };
+  }
+
+  static async getPreRunCalculations(req, res) {
+    try {
+      const data = await PayrollController.buildPreRunData(req);
+
+      if (data.employees.length === 0) {
+        return sendNotFoundResponse(res, "No employees found for the selected month");
+      }
+
+      return sendSuccessResponse(res, "Pre-run calculations fetched successfully", data);
     } catch (error) {
       console.error("Get Pre-Run Calculations Error:", error);
       return sendErrorResponse(res, 500, "Failed to calculate pre-run payroll", error);
+    }
+  }
+
+  static async getSalarySetup(req, res) {
+    try {
+      const data = await PayrollController.buildPreRunData(req);
+      return sendSuccessResponse(res, "Salary setup data fetched successfully", {
+        cycle: data.cycle,
+        availableCycles: data.availableCycles,
+        departments: data.dropdowns?.departments || [],
+        indicators: data.indicators,
+        summary: {
+          totalEmployees: data.summary.totalEmployees,
+          grossTotal: data.summary.grossTotal,
+          totalDeductions: data.summary.totalDeductions,
+          netDisbursement: data.summary.netDisbursement,
+          grossTotalDisplay: data.summary.grossTotalDisplay,
+          totalDeductionsDisplay: data.summary.totalDeductionsDisplay,
+          netDisbursementDisplay: data.summary.netDisbursementDisplay,
+          totalPayrollRuns: data.summary.totalPayrollRuns,
+        },
+        employees: data.employees.map((emp) => ({
+          _id: emp._id,
+          employeeId: emp.employeeId,
+          name: emp.name,
+          avatarUrl: emp.avatarUrl,
+          designation: emp.designation,
+          department: emp.department,
+          days: emp.days,
+          grossPay: emp.grossPay,
+          deductions: emp.deductions,
+          pf: emp.breakdown?.pf || 0,
+          leaveDeduction: emp.breakdown?.leaveDeduction || 0,
+          netPay: emp.netPay,
+          status: emp.status,
+        })),
+      });
+    } catch (error) {
+      console.error("Get Salary Setup Error:", error);
+      return sendErrorResponse(res, 500, "Failed to fetch salary setup data", error);
     }
   }
 
@@ -903,26 +1243,13 @@ export class PayrollController {
         search,
       } = { ...req.query, ...req.body };
 
-      const monthNames = MONTH_NAMES;
-      const now = new Date();
-      const currentMonthName = monthNames[now.getMonth()];
-      const currentYearNum = now.getFullYear();
-
-      let targetMonth = month || null;
-      let targetYear = year ? parseInt(year, 10) : null;
-
-      if (cycle && typeof cycle === "string" && cycle.trim()) {
-        const parts = cycle.trim().split(" ");
-        if (parts.length >= 2) {
-          targetMonth = parts[0];
-          targetYear = parseInt(parts[1], 10) || currentYearNum;
-        } else {
-          targetMonth = parts[0];
-        }
-      }
-      targetMonth = targetMonth || currentMonthName;
-      targetYear = targetYear || currentYearNum;
-      const cycleName = `${targetMonth} ${targetYear}`;
+      const {
+        targetMonth,
+        targetYear,
+        monthIdx,
+        monthPrefix,
+        cycleName,
+      } = normalizeCycleInput(cycle, month, year);
 
       const rawDept = departmentId || department || "";
       const deptStr = String(rawDept).trim();
@@ -985,7 +1312,8 @@ export class PayrollController {
       const employees = await UserModel.find(employeeFilter)
         .select("-password -otp")
         .populate("department", "departmentName")
-        .populate("designation", "designationName");
+        .populate("designation", "designationName")
+        .sort({ createdAt: 1 });
 
       if (!employees || employees.length === 0) {
         return sendBadRequestResponse(
@@ -996,79 +1324,93 @@ export class PayrollController {
 
       const settings = await getOrCreatePayrollSetting(req.user?._id);
 
-      const totalWorkingDays = 22;
+      const existingPayslipStatusByEmp = new Map();
+      (existingRun?.payslips || []).forEach((p) => {
+        existingPayslipStatusByEmp.set(String(p.employee), p.status);
+      });
+
+      const totalWorkingDays = getCycleWorkingDays(targetYear, monthIdx, settings);
       let grossTotal = 0;
       let totalDeductions = 0;
       let netDisbursement = 0;
 
-      const payslips = employees.map((emp, idx) => {
-        const deptName = emp.department?.departmentName || "General";
-        const desigName = emp.designation?.designationName || "Employee";
-        const grade = `Grade SB-${String(idx + 1).padStart(2, "0")}`;
-        const monthlySalary = emp.salary && emp.salary > 0 ? emp.salary : 45000;
+      const payslips = await Promise.all(
+        employees.map(async (emp, idx) => {
+          const deptName = emp.department?.departmentName || "General";
+          const desigName = emp.designation?.designationName || "Employee";
+          const grade = `Grade SB-${String(idx + 1).padStart(2, "0")}`;
+          const monthlySalary = emp.salary && emp.salary > 0 ? emp.salary : 0;
 
-        const daysWorked = totalWorkingDays;
+          const { daysWorked, unpaidLeaveDays } = await getEmployeePayableDays(
+            emp._id,
+            monthPrefix,
+            totalWorkingDays
+          );
 
-        const computed = computeSalaryForEmployee(monthlySalary, settings, {
-          daysWorked,
-          totalWorkingDays,
-          includePt: false,
-          basicSalaryPercentage: 50,
-          hraPercentage: 40,
-        });
+          const computed = computeSalaryForEmployee(
+            monthlySalary,
+            settings,
+            getStandardCalcOptions(settings, {
+              daysWorked,
+              totalWorkingDays,
+              unpaidLeaveDays,
+            })
+          );
 
-        const empDeductions = computed.deductions.totalDeductions;
-        const netPay = computed.netPay;
+          const empDeductions = computed.deductions.totalDeductions;
+          const netPay = computed.netPay;
+          const priorStatus = existingPayslipStatusByEmp.get(String(emp._id));
 
-        grossTotal += monthlySalary;
-        totalDeductions += empDeductions;
-        netDisbursement += netPay;
+          grossTotal += monthlySalary;
+          totalDeductions += empDeductions;
+          netDisbursement += netPay;
 
-        return {
-          employee: emp._id,
-          employeeId: emp.employeeId || `EMP${String(idx + 1).padStart(3, "0")}`,
-          name: emp.name,
-          avatarUrl: emp.avatarUrl,
-          department: deptName,
-          departmentId: emp.department?._id || null,
-          designation: desigName,
-          designationId: emp.designation?._id || null,
-          grade,
-          cycle: cycleName,
-          month: targetMonth,
-          year: targetYear,
-          days: `${daysWorked}/${totalWorkingDays}`,
-          workingDays: totalWorkingDays,
-          payableDays: daysWorked,
-          annualCtc: computed.annualCtc,
-          grossPay: monthlySalary,
-          earnings: {
-            basicSalary: computed.earnings.basicSalary,
-            hra: computed.earnings.hra,
-            specialAllowance: computed.earnings.specialAllowance,
-            otherAllowances: 0,
-          },
-          deductions: {
-            providentFund: computed.deductions.providentFund,
-            professionalTax: computed.deductions.professionalTax,
-            employeeStateInsurance: computed.deductions.employeeStateInsurance,
-            taxDeductedAtSource: computed.deductions.taxDeductedAtSource,
-            leaveDeductions: computed.deductions.leaveDeductions,
-            totalDeductions: empDeductions,
-          },
-          netPay,
-          status: "Generated",
-          bankDetails: emp.salaryDetails
-            ? {
-              paymentMethod: emp.salaryDetails.paymentMethod || "Bank Transfer",
-              bankName: emp.salaryDetails.bankName || "",
-              accountNumber: emp.salaryDetails.accountNumber || "",
-              ifscCode: emp.salaryDetails.ifscCode || "",
-            }
-            : undefined,
-          payoutDate: computed.payoutDate,
-        };
-      });
+          return {
+            employee: emp._id,
+            employeeId: emp.employeeId || `EMP${String(idx + 1).padStart(3, "0")}`,
+            name: emp.name,
+            avatarUrl: emp.avatarUrl,
+            department: deptName,
+            departmentId: emp.department?._id || null,
+            designation: desigName,
+            designationId: emp.designation?._id || null,
+            grade,
+            cycle: cycleName,
+            month: targetMonth,
+            year: targetYear,
+            days: `${daysWorked}/${totalWorkingDays}`,
+            workingDays: totalWorkingDays,
+            payableDays: daysWorked,
+            annualCtc: computed.annualCtc,
+            grossPay: monthlySalary,
+            earnings: {
+              basicSalary: computed.earnings.basicSalary,
+              hra: computed.earnings.hra,
+              specialAllowance: computed.earnings.specialAllowance,
+              otherAllowances: 0,
+            },
+            deductions: {
+              providentFund: computed.deductions.providentFund,
+              professionalTax: computed.deductions.professionalTax,
+              employeeStateInsurance: computed.deductions.employeeStateInsurance,
+              taxDeductedAtSource: computed.deductions.taxDeductedAtSource,
+              leaveDeductions: computed.deductions.leaveDeductions,
+              totalDeductions: empDeductions,
+            },
+            netPay,
+            status: priorStatus === "Paid" ? "Paid" : "Generated",
+            bankDetails: emp.salaryDetails
+              ? {
+                paymentMethod: emp.salaryDetails.paymentMethod || "Bank Transfer",
+                bankName: emp.salaryDetails.bankName || "",
+                accountNumber: emp.salaryDetails.accountNumber || "",
+                ifscCode: emp.salaryDetails.ifscCode || "",
+              }
+              : undefined,
+            payoutDate: computed.payoutDate,
+          };
+        })
+      );
 
       const finalStatus =
         req.body.status && ["Draft", "Ready", "Completed"].includes(req.body.status)
@@ -1169,29 +1511,13 @@ export class PayrollController {
 
       const settings = await getOrCreatePayrollSetting(req.user?._id);
 
-      const monthNames = [
-        "January", "February", "March", "April", "May", "June",
-        "July", "August", "September", "October", "November", "December"
-      ];
-      const now = new Date();
-      const currentMonthName = monthNames[now.getMonth()];
-      const currentYearNum = now.getFullYear();
-
-      let targetMonth = month || null;
-      let targetYear = year ? parseInt(year, 10) : null;
-
-      if (cycle && typeof cycle === "string" && cycle.trim()) {
-        const parts = cycle.trim().split(" ");
-        if (parts.length >= 2) {
-          targetMonth = parts[0];
-          targetYear = parseInt(parts[1], 10) || currentYearNum;
-        } else {
-          targetMonth = parts[0];
-        }
-      }
-      targetMonth = targetMonth || currentMonthName;
-      targetYear = targetYear || currentYearNum;
-      const cycleName = `${targetMonth} ${targetYear}`;
+      const {
+        targetMonth,
+        targetYear,
+        monthIdx,
+        monthPrefix,
+        cycleName,
+      } = normalizeCycleInput(cycle, month, year);
 
       const employee = await UserModel.findById(employeeId)
         .select("-password -otp")
@@ -1202,8 +1528,23 @@ export class PayrollController {
         return sendBadRequestResponse(res, "Employee not found");
       }
 
-      const monthlySalary = employee.salary && employee.salary > 0 ? employee.salary : 45000;
-      const computed = computeSalaryForEmployee(monthlySalary, settings);
+      const totalWorkingDays = getCycleWorkingDays(targetYear, monthIdx, settings);
+      const { daysWorked, unpaidLeaveDays } = await getEmployeePayableDays(
+        employee._id,
+        monthPrefix,
+        totalWorkingDays
+      );
+
+      const monthlySalary = employee.salary && employee.salary > 0 ? employee.salary : 0;
+      const computed = computeSalaryForEmployee(
+        monthlySalary,
+        settings,
+        getStandardCalcOptions(settings, {
+          daysWorked,
+          totalWorkingDays,
+          unpaidLeaveDays,
+        })
+      );
 
       const payslipData = {
         employee: employee._id,
@@ -1211,10 +1552,16 @@ export class PayrollController {
         name: employee.name,
         avatarUrl: employee.avatarUrl,
         department: employee.department?.departmentName || "General",
+        departmentId: employee.department?._id || null,
         designation: employee.designation?.designationName || "Employee",
+        designationId: employee.designation?._id || null,
+        grade: "Grade SB-01",
         cycle: cycleName,
         month: targetMonth,
         year: targetYear,
+        days: `${daysWorked}/${totalWorkingDays}`,
+        workingDays: totalWorkingDays,
+        payableDays: daysWorked,
         annualCtc: computed.annualCtc,
         grossPay: computed.grossPay,
         earnings: {
@@ -1228,6 +1575,7 @@ export class PayrollController {
           professionalTax: computed.deductions.professionalTax,
           employeeStateInsurance: computed.deductions.employeeStateInsurance,
           taxDeductedAtSource: computed.deductions.taxDeductedAtSource,
+          leaveDeductions: computed.deductions.leaveDeductions,
           totalDeductions: computed.deductions.totalDeductions,
         },
         netPay: computed.netPay,
@@ -1244,17 +1592,65 @@ export class PayrollController {
         generatedAt: new Date(),
       };
 
+      const existingRun = await PayrollRunModel.findOne({
+        cycle: cycleName,
+        $or: [
+          { department: null },
+          ...(employee.department?._id ? [{ department: employee.department._id }] : []),
+        ],
+      }).sort({ department: 1, updatedAt: -1, createdAt: -1 });
+
+      let savedPayslipResponse = payslipData;
+      if (existingRun) {
+        const existingIdx = existingRun.payslips.findIndex(
+          (p) => String(p.employee) === String(employee._id)
+        );
+        if (existingIdx >= 0) {
+          const prevStatus = existingRun.payslips[existingIdx].status;
+          payslipData.status = prevStatus === "Paid" ? "Paid" : "Generated";
+          payslipData.grade = existingRun.payslips[existingIdx].grade || payslipData.grade;
+          existingRun.payslips[existingIdx] = {
+            ...existingRun.payslips[existingIdx].toObject(),
+            ...payslipData,
+          };
+        } else {
+          payslipData.grade = `Grade SB-${String(existingRun.payslips.length + 1).padStart(2, "0")}`;
+          existingRun.payslips.push(payslipData);
+        }
+
+        let newGross = 0;
+        let newDeductions = 0;
+        let newNet = 0;
+        existingRun.payslips.forEach((p) => {
+          newGross += p.grossPay || 0;
+          newDeductions += p.deductions?.totalDeductions || 0;
+          newNet += p.netPay || 0;
+        });
+        existingRun.grossTotal = newGross;
+        existingRun.totalDeductions = newDeductions;
+        existingRun.netDisbursement = newNet;
+        existingRun.totalEmployees = existingRun.payslips.length;
+        await existingRun.save();
+
+        const updatedEntry = existingRun.payslips.find(
+          (p) => String(p.employee) === String(employee._id)
+        );
+        if (updatedEntry) {
+          savedPayslipResponse = updatedEntry;
+        }
+      }
+
       notifyUser(employee._id, {
         title: "Payslip Generated",
         message: `Your payslip for ${cycleName} has been generated. Net Pay: ₹${computed.netPay.toLocaleString("en-IN")}.`,
         category: "Payroll",
         type: "PAYSLIP_GENERATED",
         sender: req.user?._id,
-        referenceId: employee._id,
-        referenceModel: "User",
+        referenceId: existingRun?._id || employee._id,
+        referenceModel: existingRun ? "PayrollRun" : "User",
       }).catch(() => { });
 
-      return sendSuccessResponse(res, "Payslip generated successfully", payslipData);
+      return sendSuccessResponse(res, "Payslip generated successfully", savedPayslipResponse);
     } catch (error) {
       console.error("Generate Payslip Error:", error);
       return sendErrorResponse(res, 500, "Failed to generate payslip", error);
@@ -1274,52 +1670,34 @@ export class PayrollController {
 
       const { cycle, month, year } = req.query;
 
-      const monthNames = [
-        "January", "February", "March", "April", "May", "June",
-        "July", "August", "September", "October", "November", "December"
-      ];
-      const now = new Date();
-      const currentMonthName = monthNames[now.getMonth()];
-      const currentYearNum = now.getFullYear();
-
-      let targetMonth = month || null;
-      let targetYear = year ? parseInt(year, 10) : null;
-
-      if (cycle && typeof cycle === "string" && cycle.trim()) {
-        const parts = cycle.trim().split(" ");
-        if (parts.length >= 2) {
-          targetMonth = parts[0];
-          targetYear = parseInt(parts[1], 10) || currentYearNum;
-        } else {
-          targetMonth = parts[0];
-        }
-      }
-
       let run = null;
-      if (targetMonth || targetYear) {
-        targetMonth = targetMonth || currentMonthName;
-        targetYear = targetYear || currentYearNum;
-        const cycleName = `${targetMonth} ${targetYear}`;
+      let targetMonth;
+      let targetYear;
+      let monthIdx;
+      let monthPrefix;
+      let cycleName;
 
+      if (cycle || month || year) {
+        ({ targetMonth, targetYear, monthIdx, monthPrefix, cycleName } = normalizeCycleInput(cycle, month, year));
         run = await PayrollRunModel.findOne({
           cycle: cycleName,
           "payslips.employee": targetEmployeeId,
-        });
+        }).sort({ department: 1, updatedAt: -1, createdAt: -1 });
       } else {
         run = await PayrollRunModel.findOne({
           "payslips.employee": targetEmployeeId,
         }).sort({ createdAt: -1 });
 
         if (run) {
-          targetMonth = run.month;
-          targetYear = run.year;
+          ({ targetMonth, targetYear, monthIdx, monthPrefix, cycleName } = normalizeCycleInput(
+            run.cycle,
+            run.month,
+            run.year
+          ));
         } else {
-          targetMonth = currentMonthName;
-          targetYear = currentYearNum;
+          ({ targetMonth, targetYear, monthIdx, monthPrefix, cycleName } = normalizeCycleInput(null, null, null));
         }
       }
-
-      const cycleName = `${targetMonth} ${targetYear}`;
 
       if (run) {
         const found = run.payslips.find((p) => String(p.employee) === String(targetEmployeeId));
@@ -1339,8 +1717,23 @@ export class PayrollController {
         return sendBadRequestResponse(res, "Employee not found");
       }
 
-      const monthlySalary = employee.salary && employee.salary > 0 ? employee.salary : 45000;
-      const computed = computeSalaryForEmployee(monthlySalary, settings);
+      const totalWorkingDays = getCycleWorkingDays(targetYear, monthIdx, settings);
+      const { daysWorked, unpaidLeaveDays } = await getEmployeePayableDays(
+        employee._id,
+        monthPrefix,
+        totalWorkingDays
+      );
+
+      const monthlySalary = employee.salary && employee.salary > 0 ? employee.salary : 0;
+      const computed = computeSalaryForEmployee(
+        monthlySalary,
+        settings,
+        getStandardCalcOptions(settings, {
+          daysWorked,
+          totalWorkingDays,
+          unpaidLeaveDays,
+        })
+      );
 
       return sendSuccessResponse(res, "Payslip fetched successfully", {
         employee: employee._id,
@@ -1352,6 +1745,9 @@ export class PayrollController {
         cycle: cycleName,
         month: targetMonth,
         year: targetYear,
+        days: `${daysWorked}/${totalWorkingDays}`,
+        workingDays: totalWorkingDays,
+        payableDays: daysWorked,
         annualCtc: computed.annualCtc,
         grossPay: computed.grossPay,
         earnings: {
@@ -1365,11 +1761,19 @@ export class PayrollController {
           professionalTax: computed.deductions.professionalTax,
           employeeStateInsurance: computed.deductions.employeeStateInsurance,
           taxDeductedAtSource: computed.deductions.taxDeductedAtSource,
+          leaveDeductions: computed.deductions.leaveDeductions,
           totalDeductions: computed.deductions.totalDeductions,
         },
         netPay: computed.netPay,
         status: "Ready",
-        bankDetails: employee.salaryDetails || {},
+        bankDetails: employee.salaryDetails
+          ? {
+            paymentMethod: employee.salaryDetails.paymentMethod || "Bank Transfer",
+            bankName: employee.salaryDetails.bankName || "",
+            accountNumber: employee.salaryDetails.accountNumber || "",
+            ifscCode: employee.salaryDetails.ifscCode || "",
+          }
+          : {},
         payoutDate: computed.payoutDate,
       });
     } catch (error) {
@@ -1528,7 +1932,7 @@ export class PayrollController {
 
       const filter = andConditions.length > 0 ? { $and: andConditions } : {};
 
-      const [rawRuns, total, dropdowns] = await Promise.all([
+      const [rawRuns, total, dropdowns, allRunStats] = await Promise.all([
         PayrollRunModel.find(filter)
           .populate("executedBy", "name email")
           .populate("actionBy", "name email")
@@ -1538,7 +1942,32 @@ export class PayrollController {
           .limit(limitNum),
         PayrollRunModel.countDocuments(filter),
         getPayrollDropdownOptions(year),
+        PayrollRunModel.aggregate([
+          {
+            $group: {
+              _id: "$status",
+              count: { $sum: 1 },
+              netTotal: { $sum: "$netDisbursement" },
+            },
+          },
+        ]),
       ]);
+
+      let totalRunsCount = 0;
+      let draftRuns = 0;
+      let readyRuns = 0;
+      let completedRuns = 0;
+      let rejectedRuns = 0;
+      let totalNetDisbursed = 0;
+
+      allRunStats.forEach((item) => {
+        totalRunsCount += item.count || 0;
+        totalNetDisbursed += item.netTotal || 0;
+        if (item._id === "Draft") draftRuns += item.count || 0;
+        else if (item._id === "Ready") readyRuns += item.count || 0;
+        else if (item._id === "Completed") completedRuns += item.count || 0;
+        else if (item._id === "Rejected") rejectedRuns += item.count || 0;
+      });
 
       const runs = rawRuns.map((runDoc) => {
         const runObj = runDoc.toObject();
@@ -1606,7 +2035,15 @@ export class PayrollController {
         total,
         page: pageNum,
         limit: limitNum,
-        totalPages: Math.ceil(total / limitNum),
+        totalPages: Math.ceil(total / limitNum) || 1,
+        summary: {
+          totalRuns: totalRunsCount,
+          draftRuns,
+          readyRuns,
+          completedRuns,
+          rejectedRuns,
+          totalNetDisbursed,
+        },
         dropdowns,
         runs,
       });

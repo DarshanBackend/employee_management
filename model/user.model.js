@@ -86,6 +86,10 @@ const UserSchema = new mongoose.Schema(
       default: null,
       trim: true,
     },
+    permissions: {
+      type: [String],
+      default: undefined,
+    },
     isEmailVerified: {
       type: Boolean,
       default: true,
@@ -215,6 +219,38 @@ const UserSchema = new mongoose.Schema(
       },
     },
 
+    lastIncrement: {
+      oldSalary: {
+        type: Number,
+        default: null,
+      },
+      incrementAmount: {
+        type: Number,
+        default: 0,
+      },
+      newSalary: {
+        type: Number,
+        default: null,
+      },
+      incrementPercentage: {
+        type: Number,
+        default: 0,
+      },
+      incrementDate: {
+        type: String,
+        default: null,
+      },
+      reason: {
+        type: String,
+        default: "",
+        trim: true,
+      },
+      updatedAt: {
+        type: Date,
+        default: null,
+      },
+    },
+
     contactInfo: {
       personalEmail: { type: String, lowercase: true, trim: true, default: "" },
       mobileNumber: { type: String, trim: true, default: "" },
@@ -295,6 +331,10 @@ const UserSchema = new mongoose.Schema(
       default: 0,
     },
     lastLogoutAt: {
+      type: Date,
+      default: null,
+    },
+    lastActiveAt: {
       type: Date,
       default: null,
     },

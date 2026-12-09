@@ -12,6 +12,7 @@ import { uploadFile, deleteFileFromS3, listBucketObjects } from "../middleware/i
 import bcrypt from "bcryptjs";
 import transporter from "../utils/Email.config.js";
 import { recordAuditLog } from "../utils/auditLogger.js";
+import { persistSalaryIncrementRecord } from "./salaryIncrement.controller.js";
 import XLSX from "xlsx";
 
 const generateEmployeeId = async () => {
@@ -1549,6 +1550,8 @@ export class EmployeeController {
         });
       }
 
+      const previousSalary = Number(employee.salary) || 0;
+      let salaryWasUpdated = false;
       if (bodyData.salary !== undefined && bodyData.salary !== null && String(bodyData.salary).trim() !== "") {
         const num = Number(bodyData.salary);
         if (isNaN(num) || num <= 0) {
@@ -1558,6 +1561,21 @@ export class EmployeeController {
           });
         }
         employee.salary = num;
+        salaryWasUpdated = true;
+      } else if (
+        bodyData.incrementAmount !== undefined &&
+        bodyData.incrementAmount !== null &&
+        String(bodyData.incrementAmount).trim() !== ""
+      ) {
+        const incNum = Number(bodyData.incrementAmount);
+        if (isNaN(incNum) || incNum <= 0) {
+          return res.status(400).json({
+            success: false,
+            message: "Increment amount must be a valid positive amount!",
+          });
+        }
+        employee.salary = previousSalary + incNum;
+        salaryWasUpdated = true;
       }
 
       employee.salaryType = "Monthly";
@@ -1660,6 +1678,27 @@ export class EmployeeController {
           allowances: allowances,
           paymentMethod: currentSalaryDetails.paymentMethod || "Bank Transfer",
         };
+      }
+
+      const incAmtFromBody =
+        bodyData.incrementAmount !== undefined && String(bodyData.incrementAmount).trim() !== ""
+          ? Number(bodyData.incrementAmount)
+          : null;
+      const shouldRecordIncrement =
+        salaryWasUpdated &&
+        ((incAmtFromBody !== null && !isNaN(incAmtFromBody) && incAmtFromBody > 0) ||
+          employee.salary > previousSalary);
+
+      if (shouldRecordIncrement) {
+        await persistSalaryIncrementRecord({
+          employee,
+          previousSalary,
+          newSalary: employee.salary,
+          incrementAmount: incAmtFromBody,
+          incrementDate: bodyData.incrementDate,
+          reason: bodyData.reason,
+          req,
+        });
       }
 
       await employee.save();

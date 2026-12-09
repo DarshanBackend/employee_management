@@ -129,9 +129,7 @@ export class DepartmentController {
         .populate(
           "departmentHead",
           "name firstName lastName email avatarUrl employeeId designation phone"
-        )
-
-      const total = await DepartmentModel.countDocuments(filter);
+        );
 
       if (page && limit) {
         const pageNum = parseInt(page, 10);
@@ -140,27 +138,59 @@ export class DepartmentController {
         query = query.skip(skip).limit(limitNum);
       }
 
-      const departments = await query.lean();
+      const [
+        total,
+        allDepartmentsForSummary,
+        departments,
+      ] = await Promise.all([
+        DepartmentModel.countDocuments(filter),
+        DepartmentModel.find({ isDeleted: false }).select("_id status").lean(),
+        query.lean(),
+      ]);
 
-      const departmentsWithCount = await Promise.all(
-        departments.map(async (dept) => {
-          const employeeCount = await UserModel.countDocuments({
-            role: "employee",
-            isUserDeleted: { $ne: true },
-            department: dept._id,
-          });
+      const allDeptIds = allDepartmentsForSummary.map((d) => d._id);
+      const totalDepartments = allDepartmentsForSummary.length;
+      const activeDepartments = allDepartmentsForSummary.filter(
+        (d) => d.status === "Active"
+      ).length;
+      const inactiveDepartments = allDepartmentsForSummary.filter(
+        (d) => d.status === "Inactive"
+      ).length;
 
-          return {
-            ...dept,
-            employeeCount,
-          };
-        })
-      );
+      const [totalEmployees, departmentsWithCount] = await Promise.all([
+        UserModel.countDocuments({
+          role: "employee",
+          isUserDeleted: { $ne: true },
+          department: { $in: allDeptIds },
+        }),
+        Promise.all(
+          departments.map(async (dept) => {
+            const employeeCount = await UserModel.countDocuments({
+              role: "employee",
+              isUserDeleted: { $ne: true },
+              department: dept._id,
+            });
+
+            return {
+              ...dept,
+              employeeCount,
+            };
+          })
+        ),
+      ]);
 
       return sendSuccessResponse(res, "Departments fetched successfully", {
         total,
         page: page ? parseInt(page, 10) : 1,
         limit: limit ? parseInt(limit, 10) : total,
+        summary: {
+          totalDepartments,
+          active: activeDepartments,
+          inactive: inactiveDepartments,
+          activeDepartments,
+          inactiveDepartments,
+          totalEmployees,
+        },
         departments: departmentsWithCount,
       });
     } catch (error) {

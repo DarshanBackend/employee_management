@@ -81,21 +81,28 @@ const formatEmployeeInfo = (emp) => {
 export class PendingActionController {
   static async getPendingActions(req, res) {
     try {
-      const { category = "all", search, page = 1, limit = 10 } = req.query;
+      const { category = "all", status, search, page = 1, limit = 10 } = req.query;
 
       const [
         pendingLeavesCount,
+        approvedLeavesCount,
+        rejectedLeavesCount,
         pendingAttendanceCount,
         pendingPayrollCount,
         pendingDocumentsCount,
         pendingProfileUpdatesCount,
       ] = await Promise.all([
         LeaveModel.countDocuments({ status: "Pending" }),
+        LeaveModel.countDocuments({ status: "Approved" }),
+        LeaveModel.countDocuments({ status: "Rejected" }),
         AttendanceRegularizationModel.countDocuments({ status: "Pending" }),
         PayrollRunModel.countDocuments({ status: { $in: ["Draft", "Ready"] } }),
         DocumentModel.countDocuments({ verificationStatus: "Pending Review" }),
         ProfileUpdateRequestModel.countDocuments({ status: "Pending" }),
       ]);
+
+      const allLeavesCount =
+        pendingLeavesCount + approvedLeavesCount + rejectedLeavesCount;
 
       const totalPending =
         pendingLeavesCount +
@@ -107,6 +114,10 @@ export class PendingActionController {
       const summary = {
         totalPending,
         leaveRequests: pendingLeavesCount,
+        allLeaves: allLeavesCount,
+        pendingLeaves: pendingLeavesCount,
+        approvedLeaves: approvedLeavesCount,
+        rejectedLeaves: rejectedLeavesCount,
         attendanceFixes: pendingAttendanceCount,
         payrollRuns: pendingPayrollCount,
         employeeDocuments: pendingDocumentsCount,
@@ -145,7 +156,14 @@ export class PendingActionController {
       let allItems = [];
 
       if (activeCategory === "all" || activeCategory === "leaves") {
-        const leaveFilter = { status: "Pending" };
+        const leaveFilter = {};
+        if (status && String(status).trim() && String(status).trim().toLowerCase() !== "all") {
+          leaveFilter.status = new RegExp(`^${String(status).trim()}$`, "i");
+        } else if (activeCategory === "leaves") {
+          leaveFilter.status = { $in: ["Pending", "Approved", "Rejected"] };
+        } else {
+          leaveFilter.status = "Pending";
+        }
         if (searchRegex) {
           leaveFilter.$or = [
             { employee: { $in: searchUserIds } },
@@ -173,14 +191,23 @@ export class PendingActionController {
           const submittedDateStr = formatDDMMYYYY(lv.appliedAt || lv.createdAt);
           const fromDisplay = formatDDMMYYYY(lv.fromDate) || lv.formattedFromDate;
           const toDisplay = formatDDMMYYYY(lv.toDate) || lv.formattedToDate;
+          const lvStatus = lv.status || "Pending";
+          const lvBadgeColor =
+            lvStatus === "Approved"
+              ? "#10B981"
+              : lvStatus === "Rejected"
+                ? "#EF4444"
+                : lvStatus === "Cancelled"
+                  ? "#6B7280"
+                  : "#F59E0B";
 
           return {
             _id: lv._id,
             type: "Leaves",
             categoryKey: "leaves",
             subType: lv.leaveTypeName,
-            status: "Pending",
-            badgeColor: "#F59E0B",
+            status: lvStatus,
+            badgeColor: lvBadgeColor,
             tag: `Leaves • ${lv.leaveTypeName} (${lv.totalDays})`,
             date: submittedDateStr,
             submittedDate: submittedDateStr,

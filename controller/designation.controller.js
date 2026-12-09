@@ -106,12 +106,16 @@ export class DesignationController {
 
   static async getAllDesignations(req, res) {
     try {
-      const { search, department, page, limit } = req.query;
+      const { search, department, status, page, limit } = req.query;
 
       const filter = { isDeleted: false };
 
       if (department && department.trim() && mongoose.Types.ObjectId.isValid(department.trim())) {
         filter.department = department.trim();
+      }
+
+      if (status && ["Active", "Inactive"].includes(status.trim())) {
+        filter.status = status.trim();
       }
 
       if (search && search.trim()) {
@@ -124,9 +128,7 @@ export class DesignationController {
       }
 
       let query = DesignationModel.find(filter)
-        .populate("department", "departmentName icon color")
-
-      const total = await DesignationModel.countDocuments(filter);
+        .populate("department", "departmentName icon color");
 
       if (page && limit) {
         const pageNum = parseInt(page, 10);
@@ -135,27 +137,59 @@ export class DesignationController {
         query = query.skip(skip).limit(limitNum);
       }
 
-      const designations = await query.lean();
+      const [
+        total,
+        allDesignationsForSummary,
+        designations,
+      ] = await Promise.all([
+        DesignationModel.countDocuments(filter),
+        DesignationModel.find({ isDeleted: false }).select("_id status").lean(),
+        query.lean(),
+      ]);
 
-      const designationsWithCount = await Promise.all(
-        designations.map(async (desig) => {
-          const employeeCount = await UserModel.countDocuments({
-            role: "employee",
-            isUserDeleted: { $ne: true },
-            designation: desig._id,
-          });
+      const allDesigIds = allDesignationsForSummary.map((d) => d._id);
+      const totalDesignations = allDesignationsForSummary.length;
+      const activeDesignations = allDesignationsForSummary.filter(
+        (d) => d.status === "Active"
+      ).length;
+      const inactiveDesignations = allDesignationsForSummary.filter(
+        (d) => d.status === "Inactive"
+      ).length;
 
-          return {
-            ...desig,
-            employeeCount,
-          };
-        })
-      );
+      const [totalEmployees, designationsWithCount] = await Promise.all([
+        UserModel.countDocuments({
+          role: "employee",
+          isUserDeleted: { $ne: true },
+          designation: { $in: allDesigIds },
+        }),
+        Promise.all(
+          designations.map(async (desig) => {
+            const employeeCount = await UserModel.countDocuments({
+              role: "employee",
+              isUserDeleted: { $ne: true },
+              designation: desig._id,
+            });
+
+            return {
+              ...desig,
+              employeeCount,
+            };
+          })
+        ),
+      ]);
 
       return sendSuccessResponse(res, "Designations fetched successfully", {
         total,
         page: page ? parseInt(page, 10) : 1,
         limit: limit ? parseInt(limit, 10) : total,
+        summary: {
+          totalDesignations,
+          active: activeDesignations,
+          inactive: inactiveDesignations,
+          activeDesignations,
+          inactiveDesignations,
+          totalEmployees,
+        },
         designations: designationsWithCount,
       });
     } catch (error) {

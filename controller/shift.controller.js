@@ -502,7 +502,27 @@ export class ShiftController {
         filter.$or = [{ shiftName: regex }, { shiftCode: regex }, { description: regex }];
       }
 
-      const totalMatched = await ShiftModel.countDocuments(filter);
+      const [totalMatched, allShiftsForSummary, totalEmployeesForSummary] = await Promise.all([
+        ShiftModel.countDocuments(filter),
+        ShiftModel.find({ isDeleted: { $ne: true } }).select("_id status").lean(),
+        UserModel.countDocuments({
+          role: "employee",
+          isUserDeleted: { $ne: true },
+          employeeStatus: { $ne: "Terminated" },
+          $or: [
+            { shift: { $ne: null } },
+            { "shiftAndSchedule.shift": { $ne: null } },
+          ],
+        }),
+      ]);
+
+      const totalShiftsCount = allShiftsForSummary.length;
+      const activeShiftsSummaryCount = allShiftsForSummary.filter(
+        (s) => s.status === "Active"
+      ).length;
+      const inactiveShiftsSummaryCount = allShiftsForSummary.filter(
+        (s) => s.status === "Inactive"
+      ).length;
 
       let query = ShiftModel.find(filter).sort({ isDefault: -1, createdAt: 1 });
 
@@ -553,6 +573,12 @@ export class ShiftController {
         total: totalMatched,
         activeShiftsCount: shiftsWithCounts.filter((s) => s.status === "Active").length,
         totalAssignedEmployees: totalEmployeesWithShift,
+        summary: {
+          totalShifts: totalShiftsCount,
+          activeShifts: activeShiftsSummaryCount,
+          inactiveShifts: inactiveShiftsSummaryCount,
+          totalAssignedEmployees: totalEmployeesForSummary,
+        },
         page: page ? parseInt(page, 10) : 1,
         limit: limit ? parseInt(limit, 10) : totalMatched,
         totalPages: limit ? Math.ceil(totalMatched / parseInt(limit, 10)) || 1 : 1,
@@ -901,28 +927,13 @@ export class ShiftController {
         createdAt: 1,
       });
 
-      const empFilter = {
+      const baseEmpFilter = {
         role: "employee",
         isUserDeleted: { $ne: true },
         employeeStatus: { $ne: "Terminated" },
       };
 
-      if (deptFilter && mongoose.Types.ObjectId.isValid(deptFilter.trim())) {
-        empFilter.department = deptFilter.trim();
-      }
-
-      if (search && search.trim()) {
-        const regex = new RegExp(search.trim(), "i");
-        empFilter.$or = [
-          { name: regex },
-          { firstName: regex },
-          { lastName: regex },
-          { email: regex },
-          { employeeId: regex },
-        ];
-      }
-
-      const allActiveEmployees = await UserModel.find(empFilter)
+      const allBaseEmployees = await UserModel.find(baseEmpFilter)
         .select("_id name firstName lastName employeeId avatarUrl email employeeStatus department designation shift shiftAndSchedule")
         .populate("department", "departmentName icon color")
         .populate("designation", "designationName level")
@@ -932,7 +943,7 @@ export class ShiftController {
 
       const rosterEntries = await ShiftRosterModel.find({
         weekStartDate,
-        employee: { $in: allActiveEmployees.map((e) => e._id) },
+        employee: { $in: allBaseEmployees.map((e) => e._id) },
       })
         .populate("schedule.monday.shift", "shiftName startTime endTime color")
         .populate("schedule.tuesday.shift", "shiftName startTime endTime color")
@@ -950,7 +961,7 @@ export class ShiftController {
       const defaultGeneralShift =
         activeShifts.find((s) => s.isDefault) || activeShifts[0] || null;
 
-      const employeeRosterRows = allActiveEmployees.map((emp) => {
+      const employeeRosterRows = allBaseEmployees.map((emp) => {
         const primaryShift =
           emp.shift ||
           emp.shiftAndSchedule?.shift ||
@@ -1058,8 +1069,7 @@ export class ShiftController {
           const shiftName = r.primaryShift?.shiftName || "";
           return (
             shiftId === String(s._id) ||
-            shiftName.toLowerCase() === s.shiftName.toLowerCase() ||
-            shiftName.toLowerCase().includes(cleanName.toLowerCase())
+            shiftName.toLowerCase() === s.shiftName.toLowerCase()
           );
         }).length;
 
@@ -1073,20 +1083,42 @@ export class ShiftController {
       });
 
       let filteredRows = employeeRosterRows;
-      if (shiftFilter && shiftFilter !== "all") {
-        filteredRows = employeeRosterRows.filter((r) => {
-          if (!r.primaryShift) return false;
-          const target = shiftFilter.trim().toLowerCase();
+
+      if (deptFilter && mongoose.Types.ObjectId.isValid(deptFilter.trim())) {
+        const targetDept = deptFilter.trim();
+        filteredRows = filteredRows.filter(
+          (r) => r.employee?.department?._id && String(r.employee.department._id) === targetDept
+        );
+      }
+
+      if (search && search.trim()) {
+        const cleanSearch = search.trim().toLowerCase();
+        filteredRows = filteredRows.filter((r) => {
+          const e = r.employee || {};
           return (
-            String(r.primaryShift._id) === target ||
-            r.primaryShift.shiftName.toLowerCase() === target ||
-            r.primaryShift.shiftName.toLowerCase().includes(target)
+            String(e.name || "").toLowerCase().includes(cleanSearch) ||
+            String(e.email || "").toLowerCase().includes(cleanSearch) ||
+            String(e.employeeId || "").toLowerCase().includes(cleanSearch) ||
+            String(e.department?.name || "").toLowerCase().includes(cleanSearch)
           );
         });
       }
 
-      const pageNum = parseInt(page, 10) || 1;
-      const limitNum = parseInt(limit, 10) || 10;
+      if (shiftFilter && shiftFilter !== "all") {
+        filteredRows = filteredRows.filter((r) => {
+          if (!r.primaryShift) return false;
+          const target = shiftFilter.trim().toLowerCase();
+          const cleanPrimary = r.primaryShift.shiftName.replace(" Shift", "").trim().toLowerCase();
+          return (
+            String(r.primaryShift._id) === target ||
+            r.primaryShift.shiftName.toLowerCase() === target ||
+            cleanPrimary === target
+          );
+        });
+      }
+
+      const pageNum = Math.max(1, parseInt(page, 10) || 1);
+      const limitNum = Math.max(1, parseInt(limit, 10) || 10);
       const totalFiltered = filteredRows.length;
       const paginatedRows = filteredRows.slice((pageNum - 1) * limitNum, pageNum * limitNum);
 
@@ -1097,12 +1129,16 @@ export class ShiftController {
           formattedRange,
           days,
         },
+        summary: {
+          totalEmployees: employeeRosterRows.length,
+          totalActiveShifts: activeShifts.length,
+        },
         shiftFilters: shiftFilterCounters,
         pagination: {
           total: totalFiltered,
           page: pageNum,
           limit: limitNum,
-          totalPages: Math.ceil(totalFiltered / limitNum),
+          totalPages: Math.ceil(totalFiltered / limitNum) || 1,
         },
         roster: paginatedRows,
       });

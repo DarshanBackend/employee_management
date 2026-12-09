@@ -9,6 +9,7 @@ import { LeaveController } from "../controller/leave.controller.js";
 import { HolidayController } from "../controller/holiday.controller.js";
 import { AttendanceRuleController } from "../controller/attendanceRule.controller.js";
 import { PayrollController } from "../controller/payroll.controller.js";
+import { SalaryIncrementController } from "../controller/salaryIncrement.controller.js";
 import { ExportReportController } from "../controller/exportReport.controller.js";
 import { ReportsAnalyticsController } from "../controller/reportsAnalytics.controller.js";
 import { RoleController } from "../controller/role.controller.js";
@@ -168,6 +169,11 @@ indexRouter.get("/payroll/getPayslip", UserAuth, PayrollController.getPayslip);
 indexRouter.get("/payroll/getPayslip/:employeeId", UserAuth, PayrollController.getPayslip);
 
 indexRouter.get("/payroll/preRunCalculations", UserAuth, adminAuth, PayrollController.getPreRunCalculations);
+indexRouter.get("/payroll/getSalarySetup", UserAuth, adminAuth, PayrollController.getSalarySetup);
+indexRouter.post("/payroll/applyIncrement", UserAuth, adminAuth, SalaryIncrementController.applySalaryIncrement);
+indexRouter.get("/payroll/getSalaryIncrements", UserAuth, adminAuth, SalaryIncrementController.getSalaryIncrements);
+indexRouter.get("/getSalaryIncrements", UserAuth, adminAuth, SalaryIncrementController.getSalaryIncrements);
+indexRouter.get("/payroll/getEmployeeIncrementHistory/:employeeId", UserAuth, SalaryIncrementController.getEmployeeIncrementHistory);
 indexRouter.post("/payroll/executeMonthlyPayroll", UserAuth, adminAuth, PayrollController.executeMonthlyPayroll);
 indexRouter.get("/payroll/getAllPayrollRuns", UserAuth, adminAuth, PayrollController.getAllPayrollRuns);
 indexRouter.get("/payroll/getPayrollRunById/:id", UserAuth, adminAuth, PayrollController.getPayrollRunById);
@@ -195,6 +201,10 @@ indexRouter.get("/getAvailablePermissions", UserAuth, RoleController.getAvailabl
 indexRouter.post("/assignRoleToUser", UserAuth, adminAuth, RoleController.assignRoleToUser);
 indexRouter.get("/getRoleAssignedUsers/:id", UserAuth, RoleController.getRoleAssignedUsers);
 indexRouter.get("/getMyPermissions", UserAuth, RoleController.getMyPermissions);
+indexRouter.get("/getUsersAndRoles", UserAuth, adminAuth, RoleController.getUsersAndRoles);
+indexRouter.get("/getUsersWithRoles", UserAuth, adminAuth, RoleController.getUsersAndRoles);
+indexRouter.patch("/updateUserPermissions/:id", UserAuth, adminAuth, RoleController.updateUserPermissions);
+indexRouter.patch("/toggleUserStatus/:id", UserAuth, adminAuth, RoleController.toggleUserStatus);
 
 indexRouter.get("/getAuditLogs", UserAuth, AuditLogController.getAuditLogs);
 indexRouter.get("/getAuditLogById/:id", UserAuth, AuditLogController.getAuditLogById);
