@@ -29,6 +29,48 @@ const MONTH_NAMES = [
 const escapeRegex = (str = "") =>
   String(str).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
+const parseEmployeeJoiningDateStr = (emp) => {
+  const raw = emp?.joiningDate ? String(emp.joiningDate).trim() : "";
+  if (raw) {
+    const datePart = raw.split("T")[0];
+    if (/^\d{4}[-/]\d{1,2}[-/]\d{1,2}$/.test(datePart)) {
+      const [y, m, d] = datePart.split(/[-/]/).map((n) => parseInt(n, 10));
+      if (y > 1900 && m >= 1 && m <= 12 && d >= 1 && d <= 31) {
+        return `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+      }
+    }
+    if (/^\d{1,2}[-/]\d{1,2}[-/]\d{4}$/.test(datePart)) {
+      const [p1, p2, y] = datePart.split(/[-/]/).map((n) => parseInt(n, 10));
+      const day = p2 > 12 ? p2 : p1;
+      const month = p2 > 12 ? p1 : p2;
+      if (y > 1900 && month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+        return `${y}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+      }
+    }
+    const parsed = new Date(raw);
+    if (!isNaN(parsed.getTime())) {
+      return parsed.toISOString().slice(0, 10);
+    }
+  }
+  if (emp?.createdAt) {
+    const created = new Date(emp.createdAt);
+    if (!isNaN(created.getTime())) {
+      return created.toISOString().slice(0, 10);
+    }
+  }
+  return null;
+};
+
+const isEmployeeEligibleForCycle = (emp, targetYear, monthIdx) => {
+  const yr = Number(targetYear) || new Date().getFullYear();
+  const mo = typeof monthIdx === "number" && monthIdx >= 0 && monthIdx < 12 ? monthIdx : new Date().getMonth();
+  const daysInMonth = new Date(yr, mo + 1, 0).getDate();
+  const cycleEndStr = `${yr}-${String(mo + 1).padStart(2, "0")}-${String(daysInMonth).padStart(2, "0")}`;
+  const joinedStr = parseEmployeeJoiningDateStr(emp);
+  if (!joinedStr) return true;
+  return joinedStr <= cycleEndStr;
+};
+
 const normalizeCycleInput = (cycle, month, year) => {
   const now = new Date();
   const currentMonthName = MONTH_NAMES[now.getMonth()];
@@ -1047,8 +1089,12 @@ export class PayrollController {
     let totalTds = 0;
     let totalLeaveDeductions = 0;
 
+    const eligibleEmployees = (employees || []).filter((emp) =>
+      isEmployeeEligibleForCycle(emp, targetYear, monthIdx)
+    );
+
     const allCalculated = await Promise.all(
-      employees.map(async (emp, idx) => {
+      eligibleEmployees.map(async (emp, idx) => {
         const deptName = emp.department?.departmentName || "General";
         const desigName = emp.designation?.designationName || "Employee";
         const monthlySalary = emp.salary && emp.salary > 0 ? emp.salary : 0;
@@ -1180,11 +1226,6 @@ export class PayrollController {
   static async getPreRunCalculations(req, res) {
     try {
       const data = await PayrollController.buildPreRunData(req);
-
-      if (data.employees.length === 0) {
-        return sendNotFoundResponse(res, "No employees found for the selected month");
-      }
-
       return sendSuccessResponse(res, "Pre-run calculations fetched successfully", data);
     } catch (error) {
       console.error("Get Pre-Run Calculations Error:", error);
@@ -1309,16 +1350,20 @@ export class PayrollController {
         ];
       }
 
-      const employees = await UserModel.find(employeeFilter)
+      const allMatchedEmployees = await UserModel.find(employeeFilter)
         .select("-password -otp")
         .populate("department", "departmentName")
         .populate("designation", "designationName")
         .sort({ createdAt: 1 });
 
+      const employees = (allMatchedEmployees || []).filter((emp) =>
+        isEmployeeEligibleForCycle(emp, targetYear, monthIdx)
+      );
+
       if (!employees || employees.length === 0) {
         return sendBadRequestResponse(
           res,
-          "No eligible employees found for the selected payroll filters"
+          `No eligible employees found for ${cycleName}. Employees joined after ${cycleName} cannot be included.`
         );
       }
 
@@ -1528,6 +1573,14 @@ export class PayrollController {
         return sendBadRequestResponse(res, "Employee not found");
       }
 
+      if (!isEmployeeEligibleForCycle(employee, targetYear, monthIdx)) {
+        const joinedStr = parseEmployeeJoiningDateStr(employee);
+        return sendBadRequestResponse(
+          res,
+          `Cannot generate payslip for ${cycleName}. Employee joined on ${joinedStr || "a later date"}.`
+        );
+      }
+
       const totalWorkingDays = getCycleWorkingDays(targetYear, monthIdx, settings);
       const { daysWorked, unpaidLeaveDays } = await getEmployeePayableDays(
         employee._id,
@@ -1715,6 +1768,14 @@ export class PayrollController {
 
       if (!employee || employee.isUserDeleted) {
         return sendBadRequestResponse(res, "Employee not found");
+      }
+
+      if (!isEmployeeEligibleForCycle(employee, targetYear, monthIdx)) {
+        const joinedStr = parseEmployeeJoiningDateStr(employee);
+        return sendBadRequestResponse(
+          res,
+          `Payslip is not available for ${cycleName}. Employee joined on ${joinedStr || "a later date"}.`
+        );
       }
 
       const totalWorkingDays = getCycleWorkingDays(targetYear, monthIdx, settings);
