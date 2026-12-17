@@ -15,10 +15,38 @@ import { recordAuditLog } from "../utils/auditLogger.js";
 import { persistSalaryIncrementRecord } from "./salaryIncrement.controller.js";
 import XLSX from "xlsx";
 
+const escapeRegex = (str = "") =>
+  String(str).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
 const generateEmployeeId = async () => {
-  const count = await UserModel.countDocuments({ role: "employee" });
-  const num = String(count + 1).padStart(4, "0");
-  return `EMP-${num}`;
+  const existingUsers = await UserModel.find({
+    employeeId: { $exists: true, $ne: null, $ne: "" },
+  })
+    .select("employeeId")
+    .lean();
+
+  let maxNum = 0;
+  for (const u of existingUsers) {
+    const match = String(u.employeeId || "").trim().match(/^EMP-?(\d+)$/i);
+    if (match) {
+      const n = parseInt(match[1], 10);
+      if (!isNaN(n) && n > maxNum) {
+        maxNum = n;
+      }
+    }
+  }
+
+  let nextNum = maxNum + 1;
+  while (true) {
+    const candidate = `EMP-${String(nextNum).padStart(4, "0")}`;
+    const exists = await UserModel.exists({
+      employeeId: new RegExp(`^${escapeRegex(candidate)}$`, "i"),
+    });
+    if (!exists) {
+      return candidate;
+    }
+    nextNum += 1;
+  }
 };
 
 const sendEmployeeWelcomeEmail = async ({ to, name, employeeId, email, password }) => {
@@ -136,9 +164,15 @@ export class EmployeeController {
         });
       }
 
-      const empId = customEmployeeId ? customEmployeeId.trim() : await generateEmployeeId();
+      const rawCustomEmpId = customEmployeeId ? String(customEmployeeId).trim() : "";
+      const empId =
+        rawCustomEmpId && rawCustomEmpId !== "null" && rawCustomEmpId !== "undefined"
+          ? rawCustomEmpId
+          : await generateEmployeeId();
 
-      const duplicateEmpId = await UserModel.findOne({ employeeId: empId });
+      const duplicateEmpId = await UserModel.findOne({
+        employeeId: new RegExp(`^${escapeRegex(empId)}$`, "i"),
+      });
       if (duplicateEmpId) {
         return res.status(409).json({
           success: false,
