@@ -314,21 +314,23 @@ export class EmployeeController {
       const parsedSalary = Number(bodyData.salary);
       const parsedSalaryType = "Monthly";
 
-      const basicSalary =
+      const rawBasic =
         sDetails.basicSalary !== undefined && sDetails.basicSalary !== ""
           ? Number(sDetails.basicSalary)
           : bodyData.basicSalary !== undefined && bodyData.basicSalary !== ""
             ? Number(bodyData.basicSalary)
             : Math.round(parsedSalary * 0.4);
+      const basicSalary = Number.isFinite(rawBasic) ? rawBasic : Math.round(parsedSalary * 0.4);
 
-      const hra =
+      const rawHra =
         sDetails.hra !== undefined && sDetails.hra !== ""
           ? Number(sDetails.hra)
           : bodyData.hra !== undefined && bodyData.hra !== ""
             ? Number(bodyData.hra)
             : Math.round(basicSalary * 0.4);
+      const hra = Number.isFinite(rawHra) ? rawHra : Math.round(basicSalary * 0.4);
 
-      const allowances =
+      const rawAllowances =
         sDetails.allowances !== undefined && sDetails.allowances !== ""
           ? Number(sDetails.allowances)
           : bodyData.allowances !== undefined && bodyData.allowances !== ""
@@ -336,6 +338,7 @@ export class EmployeeController {
             : parsedSalary > (basicSalary + hra)
               ? parsedSalary - (basicSalary + hra)
               : 0;
+      const allowances = Number.isFinite(rawAllowances) ? rawAllowances : 0;
 
       const salaryCurrency = sDetails.currency || bodyData.currency || "INR";
       const salaryPaymentMethod = sDetails.paymentMethod || bodyData.paymentMethod || "Bank Transfer";
@@ -454,6 +457,13 @@ export class EmployeeController {
       });
     } catch (error) {
       console.error("Add Employee Error:", error);
+      if (error?.name === "ValidationError") {
+        return res.status(400).json({
+          success: false,
+          message: error.message,
+          error: error.message,
+        });
+      }
       return res.status(500).json({
         success: false,
         message: "Failed to add employee",

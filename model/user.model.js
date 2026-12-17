@@ -142,7 +142,7 @@ const UserSchema = new mongoose.Schema(
     },
     employmentType: {
       type: String,
-      enum: ["Full-time", "Part-time", "Contract", "Internship", "Freelance", ""],
+      enum: ["Full-time", "Part-time", "Contract", "Intern", "Internship", "Freelancer", "Freelance", ""],
       default: "Full-time",
     },
     employeeStatus: {
