@@ -299,14 +299,34 @@ export const syncAttendanceBreakStatus = (attendance, shift = null, now = new Da
   let breakToNotify = null;
   let shouldNotifyShiftComplete = false;
 
+  const checkInDtForBreaks = new Date(attendance.checkInTime);
+  for (const brk of attendance.breaks) {
+    if (brk.status === "Completed" || brk.resumedAt) {
+      continue;
+    }
+    const endDt = combineDateAndTimeWithShift(attendanceDateStr, brk.scheduledEndTime, shiftStartTime);
+    if (checkInDtForBreaks >= endDt) {
+      if (brk.status !== "Skipped") {
+        brk.status = "Skipped";
+        brk.autoStopped = false;
+        brk.stoppedAt = null;
+        brk.stoppedAtDisplay = null;
+        brk.resumedAt = null;
+        brk.resumedAtDisplay = null;
+        brk.lateResumeMinutes = 0;
+        brk.resumeNotificationSent = false;
+        modified = true;
+      }
+    }
+  }
+
   if (isShiftEndReached) {
     if (attendance.activeBreak && (attendance.activeBreak.name || attendance.activeBreak.breakType)) {
       attendance.activeBreak = null;
       modified = true;
     }
+    const stopAnchor = new Date(Math.max(shiftEndDt.getTime(), checkInDtForBreaks.getTime()));
     if (attendance.trackerStatus !== "STOPPED" && attendance.trackerStatus !== "COMPLETED") {
-      const checkInDtForStop = new Date(attendance.checkInTime);
-      const stopAnchor = new Date(Math.max(shiftEndDt.getTime(), checkInDtForStop.getTime()));
       attendance.trackerStatus = "STOPPED";
       if (!attendance.activePause?.pausedAt) {
         attendance.activePause = {
@@ -317,29 +337,25 @@ export const syncAttendanceBreakStatus = (attendance, shift = null, now = new Da
       }
       shouldNotifyShiftComplete = true;
       modified = true;
+    } else if (
+      attendance.trackerStatus === "STOPPED" &&
+      attendance.activePause?.reason === "Shift End Time Reached" &&
+      (!attendance.activePause?.pausedAt ||
+        stopAnchor.getTime() > new Date(attendance.activePause.pausedAt).getTime())
+    ) {
+      attendance.activePause = {
+        pausedAt: stopAnchor,
+        pausedAtDisplay: formatTimeDisplay(stopAnchor),
+        reason: "Shift End Time Reached",
+      };
+      modified = true;
     }
   } else {
-    const checkInDtForBreaks = new Date(attendance.checkInTime);
     for (const brk of attendance.breaks) {
       const startDt = combineDateAndTimeWithShift(attendanceDateStr, brk.scheduledStartTime, shiftStartTime);
       const endDt = combineDateAndTimeWithShift(attendanceDateStr, brk.scheduledEndTime, shiftStartTime);
 
-      if (brk.status === "Completed" || brk.resumedAt) {
-        continue;
-      }
-
-      if (checkInDtForBreaks >= endDt) {
-        if (brk.status !== "Skipped") {
-          brk.status = "Skipped";
-          brk.autoStopped = false;
-          brk.stoppedAt = null;
-          brk.stoppedAtDisplay = null;
-          brk.resumedAt = null;
-          brk.resumedAtDisplay = null;
-          brk.lateResumeMinutes = 0;
-          brk.resumeNotificationSent = false;
-          modified = true;
-        }
+      if (brk.status === "Completed" || brk.status === "Skipped" || brk.resumedAt) {
         continue;
       }
 
@@ -470,42 +486,46 @@ export const syncAttendanceBreakStatus = (attendance, shift = null, now = new Da
   }
 
   const checkInDt = new Date(attendance.checkInTime);
-  const totalElapsedMs = Math.max(0, now.getTime() - checkInDt.getTime());
+  const trackingEndDt =
+    attendance.trackerStatus === "STOPPED" && attendance.activePause?.pausedAt
+      ? new Date(Math.min(now.getTime(), Math.max(checkInDt.getTime(), new Date(attendance.activePause.pausedAt).getTime())))
+      : now;
+  const totalElapsedMs = Math.max(0, trackingEndDt.getTime() - checkInDt.getTime());
 
   let totalDeductedBreakMs = 0;
   for (const brk of attendance.breaks) {
+    if (brk.status === "Skipped") continue;
     const sDt = combineDateAndTimeWithShift(attendanceDateStr, brk.scheduledStartTime, shiftStartTime);
     const eDt = combineDateAndTimeWithShift(attendanceDateStr, brk.scheduledEndTime, shiftStartTime);
+    if (checkInDt >= eDt) continue;
 
     if (brk.status === "Completed") {
       if (brk.stoppedAt && brk.resumedAt) {
-        const actualBreakMs = Math.max(
-          0,
-          new Date(brk.resumedAt).getTime() - new Date(brk.stoppedAt).getTime()
-        );
-        totalDeductedBreakMs += actualBreakMs;
+        const effStart = Math.max(new Date(brk.stoppedAt).getTime(), checkInDt.getTime());
+        const effEnd = Math.min(new Date(brk.resumedAt).getTime(), trackingEndDt.getTime());
+        totalDeductedBreakMs += Math.max(0, effEnd - effStart);
       } else {
         totalDeductedBreakMs += ((brk.scheduledDurationMinutes || 15) + (brk.lateResumeMinutes || 0)) * 60000;
       }
-    } else if (brk.status === "Active" && now >= sDt) {
+    } else if (brk.status === "Active" && trackingEndDt >= sDt) {
       const brkStart = brk.stoppedAt ? new Date(brk.stoppedAt) : sDt;
-      const elapsedOnBreakMs = Math.max(0, now.getTime() - brkStart.getTime());
-      totalDeductedBreakMs += elapsedOnBreakMs;
-    } else if (brk.status === "Pending Resume" && now >= eDt) {
+      const effStart = Math.max(brkStart.getTime(), checkInDt.getTime());
+      totalDeductedBreakMs += Math.max(0, trackingEndDt.getTime() - effStart);
+    } else if (brk.status === "Pending Resume" && trackingEndDt >= eDt) {
       const brkStart = brk.stoppedAt ? new Date(brk.stoppedAt) : sDt;
-      const elapsedOnBreakMs = Math.max(0, now.getTime() - brkStart.getTime());
-      totalDeductedBreakMs += elapsedOnBreakMs;
+      const effStart = Math.max(brkStart.getTime(), checkInDt.getTime());
+      totalDeductedBreakMs += Math.max(0, trackingEndDt.getTime() - effStart);
     }
   }
 
   let totalManualPauseMs = (attendance.totalManualPauseMinutes || 0) * 60000;
   if (
-    (attendance.trackerStatus === "PAUSED" || attendance.trackerStatus === "STOPPED") &&
+    attendance.trackerStatus === "PAUSED" &&
     attendance.activePause?.pausedAt
   ) {
     const activePauseElapsedMs = Math.max(
       0,
-      now.getTime() - new Date(attendance.activePause.pausedAt).getTime()
+      trackingEndDt.getTime() - new Date(attendance.activePause.pausedAt).getTime()
     );
     totalManualPauseMs += activePauseElapsedMs;
   }
