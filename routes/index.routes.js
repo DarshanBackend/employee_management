@@ -18,6 +18,7 @@ import { DocumentController } from "../controller/document.controller.js";
 import { DocumentTemplateController } from "../controller/documentTemplate.controller.js";
 import { ShiftController } from "../controller/shift.controller.js";
 import { AttendanceController } from "../controller/attendance.controller.js";
+import { WorkLogController } from "../controller/workLog.controller.js";
 import { PendingActionController } from "../controller/pendingAction.controller.js";
 import { HomeController } from "../controller/home.controller.js";
 import { ProfileUpdateRequestController } from "../controller/profileUpdateRequest.controller.js";
@@ -143,6 +144,16 @@ indexRouter.get("/attendance/admin/daily-report/:date", UserAuth, adminAuth, Att
 indexRouter.get("/attendance/admin/history", UserAuth, adminAuth, AttendanceController.getAdminHistory);
 indexRouter.get("/attendance/admin/summary", UserAuth, adminAuth, AttendanceController.getAdminSummary);
 indexRouter.patch("/attendance/admin/:id/status", UserAuth, adminAuth, AttendanceController.updateAttendanceStatusByAdmin);
+
+indexRouter.post("/addDailyWork", UserAuth, WorkLogController.submitMyWork);
+indexRouter.patch("/editDailyWork/:id", UserAuth, WorkLogController.updateMyWork);
+indexRouter.get("/getMyDailyWork", UserAuth, WorkLogController.getMyWork);
+indexRouter.get("/getTodayWorkStatus", UserAuth, WorkLogController.getTodayWorkStatus);
+indexRouter.get("/admin/getAllDailyWork", UserAuth, adminAuth, WorkLogController.getAllWorkAdmin);
+indexRouter.post("/admin/addEmployeeWork", UserAuth, adminAuth, WorkLogController.adminAddWork);
+indexRouter.patch("/admin/editEmployeeWork/:id", UserAuth, adminAuth, WorkLogController.adminEditWork);
+indexRouter.delete("/admin/deleteEmployeeWork/:id", UserAuth, adminAuth, WorkLogController.adminDeleteWork);
+indexRouter.post("/admin/triggerWorkWindow", UserAuth, adminAuth, WorkLogController.adminTriggerWorkWindowForTest);
 
 indexRouter.get("/pendingActions", UserAuth, adminAuth, PendingActionController.getPendingActions);
 indexRouter.patch("/pendingActions/action/:type/:id", UserAuth, adminAuth, PendingActionController.actionPendingRequest);

@@ -24,6 +24,10 @@ import {
   extractBreaksFromShift,
   sendBreakResumeNotification,
 } from "../services/breakTracker.service.js";
+import {
+  getTodayWorkStatusForEmployee,
+  WORK_EDIT_WINDOW_MINUTES,
+} from "./workLog.controller.js";
 
 export const parseCalendarDate = (inputDate) => {
   if (!inputDate) {
@@ -796,11 +800,22 @@ export class AttendanceController {
 
       await attendance.save();
 
+      const dailyWorkStatus = await getTodayWorkStatusForEmployee(
+        employeeId,
+        targetDate,
+        attendance,
+        now
+      );
+
       return sendSuccessResponse(res, `Check-out successful at ${checkOutDisplay}`, {
         ...attendance.toObject(),
         totalWorkHours: attendance.totalWorkHoursDisplay,
         totalBreakLateMinutes: attendance.totalBreakLateMinutes || 0,
         isEarlyCheckout: !isHoursCompleted && isEarlyDepartureApproved,
+        showWorkPrompt: dailyWorkStatus.isWindowOpen,
+        workEditDeadlineMinutes: WORK_EDIT_WINDOW_MINUTES,
+        workWindowExpiresAt: dailyWorkStatus.windowExpiresAt,
+        dailyWorkStatus,
       });
     } catch (error) {
       console.error("Check-Out Error:", error);
@@ -1039,6 +1054,12 @@ export class AttendanceController {
           : "No penalty";
 
       const timeline = buildActivityTimeline(attendance);
+      const dailyWorkStatus = await getTodayWorkStatusForEmployee(
+        employeeId,
+        targetDate,
+        attendance,
+        new Date()
+      );
 
       return sendSuccessResponse(res, "Today's attendance status retrieved", {
         date: targetDate,
@@ -1117,6 +1138,8 @@ export class AttendanceController {
         },
         activityTimeline: timeline,
         timelineEmptyMessage: "No punches recorded yet today.",
+        showWorkPrompt: dailyWorkStatus.isWindowOpen,
+        dailyWorkStatus,
       });
     } catch (error) {
       console.error("Get Today Status Error:", error);
@@ -1684,6 +1707,7 @@ export class AttendanceController {
   static async pauseTracker(req, res) {
     try {
       const employeeId = req.user?._id;
+      const isAdmin = req.user?.role === "admin";
       if (!employeeId) {
         return sendBadRequestResponse(res, "Authentication required");
       }
@@ -1747,6 +1771,13 @@ export class AttendanceController {
         targetResource: `${attendance.date} - ${reason}`,
       });
 
+      const dailyWorkStatus = await getTodayWorkStatusForEmployee(
+        employeeId,
+        targetDate,
+        attendance,
+        now
+      );
+
       return sendSuccessResponse(res, `Tracker paused successfully (${reason}).`, {
         trackerStatus: attendance.trackerStatus,
         activePause: attendance.activePause,
@@ -1755,6 +1786,10 @@ export class AttendanceController {
         manualPauses: attendance.manualPauses || [],
         breaks: attendance.breaks,
         earliestAllowedCheckOut: attendance.earliestAllowedCheckOutDisplay,
+        showWorkPrompt: dailyWorkStatus.isWindowOpen,
+        workEditDeadlineMinutes: WORK_EDIT_WINDOW_MINUTES,
+        workWindowExpiresAt: dailyWorkStatus.windowExpiresAt,
+        dailyWorkStatus,
       });
     } catch (error) {
       console.error("Pause Tracker Error:", error);
