@@ -13,7 +13,6 @@ import { SalaryIncrementController } from "../controller/salaryIncrement.control
 import { ExportReportController } from "../controller/exportReport.controller.js";
 import { ReportsAnalyticsController } from "../controller/reportsAnalytics.controller.js";
 import { RoleController } from "../controller/role.controller.js";
-import { AuditLogController } from "../controller/auditLog.controller.js";
 import { DocumentController } from "../controller/document.controller.js";
 import { DocumentTemplateController } from "../controller/documentTemplate.controller.js";
 import { ShiftController } from "../controller/shift.controller.js";
@@ -216,12 +215,6 @@ indexRouter.get("/getUsersAndRoles", UserAuth, adminAuth, RoleController.getUser
 indexRouter.get("/getUsersWithRoles", UserAuth, adminAuth, RoleController.getUsersAndRoles);
 indexRouter.patch("/updateUserPermissions/:id", UserAuth, adminAuth, RoleController.updateUserPermissions);
 indexRouter.patch("/toggleUserStatus/:id", UserAuth, adminAuth, RoleController.toggleUserStatus);
-
-indexRouter.get("/getAuditLogs", UserAuth, AuditLogController.getAuditLogs);
-indexRouter.get("/getAuditLogById/:id", UserAuth, AuditLogController.getAuditLogById);
-indexRouter.get("/getAuditLogDiff/:id", UserAuth, AuditLogController.getAuditLogDiff);
-indexRouter.post("/createAuditLog", UserAuth, adminAuth, AuditLogController.createAuditLog);
-indexRouter.get("/exportAuditLogs", UserAuth, adminAuth, AuditLogController.exportAuditLogs);
 
 indexRouter.get("/getAllDocuments", UserAuth, DocumentController.getAllDocuments);
 indexRouter.get("/getMyDocuments", UserAuth, DocumentController.getMyDocuments);

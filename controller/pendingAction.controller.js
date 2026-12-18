@@ -6,7 +6,6 @@ import DocumentModel from "../model/document.model.js";
 import ProfileUpdateRequestModel from "../model/profileUpdateRequest.model.js";
 import PayrollRunModel from "../model/payrollRun.model.js";
 import UserModel from "../model/user.model.js";
-import { recordAuditLog } from "../utils/auditLogger.js";
 import { notifyUser } from "../utils/notification.util.js";
 import {
   sendSuccessResponse,
@@ -599,13 +598,6 @@ export class PendingActionController {
 
         await leave.save();
 
-        await recordAuditLog(req, {
-          action: `${isApprove ? "Approved" : "Rejected"} Leave Application`,
-          category: "Leave Management",
-          description: `${isApprove ? "Approved" : "Rejected"} ${leave.leaveTypeName} for ${targetEmployeeName}`,
-          targetResource: `${targetEmployeeName} - ${leave.leaveTypeName}`,
-        });
-
         const adminActionName =
           req.user?.name ||
           `${req.user?.firstName || ""} ${req.user?.lastName || ""}`.trim() ||
@@ -694,13 +686,6 @@ export class PendingActionController {
 
         await request.save();
 
-        await recordAuditLog(req, {
-          action: `${isApprove ? "Approved" : "Rejected"} Attendance Regularization`,
-          category: "Attendance & Shifts",
-          description: `${isApprove ? "Approved" : "Rejected"} ${request.correctionType} on ${request.date} for ${request.employee?.name || "Employee"}`,
-          targetResource: `${request.employee?.name || "Employee"} - ${request.correctionType}`,
-        });
-
         await notifyUser(request.employee?._id || request.employee, {
           title: `Regularization ${isApprove ? "Approved" : "Rejected"}`,
           message: `Your regularization request for ${request.correctionType} on ${request.date} was ${isApprove ? "approved" : "rejected"} by Admin.${!isApprove && adminRemarks ? ` Reason: ${adminRemarks}` : ""}`,
@@ -776,13 +761,6 @@ export class PendingActionController {
           profileUpdateReq.actionAt = new Date();
           await profileUpdateReq.save();
 
-          await recordAuditLog(req, {
-            action: `${isApprove ? "Approved" : "Rejected"} Profile Update Request`,
-            category: "Employee Management",
-            description: `${isApprove ? "Approved" : "Rejected"} update for '${profileUpdateReq.fieldToUpdate}' of ${profileUpdateReq.employee?.name || "Employee"}`,
-            targetResource: `${profileUpdateReq.employee?.name || "Employee"} - ${profileUpdateReq.fieldToUpdate}`,
-          });
-
           await notifyUser(profileUpdateReq.employee?._id || profileUpdateReq.employee, {
             title: `Profile Update Request ${isApprove ? "Approved" : "Rejected"}`,
             message: `Your profile update request for '${profileUpdateReq.fieldToUpdate}' has been ${isApprove ? "approved" : "rejected"} by Admin.${!isApprove && adminRemarks ? ` Reason: ${adminRemarks}` : ""}`,
@@ -815,13 +793,6 @@ export class PendingActionController {
         }
 
         await doc.save();
-
-        await recordAuditLog(req, {
-          action: `${isApprove ? "Verified" : "Rejected"} Document`,
-          category: "Documents",
-          description: `${isApprove ? "Verified" : "Rejected"} '${doc.documentTitle}' for ${doc.employee?.name || "Employee"}`,
-          targetResource: doc.documentTitle,
-        });
 
         await notifyUser(doc.employee?._id || doc.employee, {
           title: `Document ${isApprove ? "Verified" : "Rejected"}`,
@@ -1031,13 +1002,6 @@ export class PendingActionController {
         approvedDocuments +
         approvedProfileUpdates +
         approvedPayroll;
-
-      await recordAuditLog(req, {
-        action: "Bulk Approved Pending Actions",
-        category: "System",
-        description: `Approved ${totalApproved} pending action requests across categories (${category})`,
-        targetResource: "Pending Actions",
-      });
 
       return sendSuccessResponse(res, `Successfully approved ${totalApproved} pending request(s)!`, {
         totalApproved,

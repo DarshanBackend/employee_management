@@ -6,7 +6,6 @@ import "../model/shift.model.js";
 import "../model/role.model.js";
 import PayrollSettingModel from "../model/payrollSetting.model.js";
 import SalaryIncrementModel from "../model/salaryIncrement.model.js";
-import { recordAuditLog } from "../utils/auditLogger.js";
 import { notifyUser } from "../utils/notification.util.js";
 import {
   sendSuccessResponse,
@@ -125,19 +124,6 @@ export const persistSalaryIncrementRecord = async ({
     reason: cleanReason,
     updatedAt: new Date(),
   };
-
-  if (req) {
-    await recordAuditLog(req, {
-      action: "Applied Salary Increment",
-      category: "Payroll",
-      description: `Applied salary increment of ₹${incAmt.toLocaleString("en-IN")} for ${employee.name || employee.employeeId} (₹${oldSal.toLocaleString("en-IN")} → ₹${newSal.toLocaleString("en-IN")})`,
-      targetResource: `${employee.name || "Employee"} (${employee.employeeId || employee._id})`,
-      diff: {
-        before: `₹${oldSal.toLocaleString("en-IN")}`,
-        after: `₹${newSal.toLocaleString("en-IN")} (+₹${incAmt.toLocaleString("en-IN")})`,
-      },
-    }).catch(() => {});
-  }
 
   notifyUser(employee._id, {
     title: "Salary Increment Applied",

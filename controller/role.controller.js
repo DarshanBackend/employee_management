@@ -1,7 +1,6 @@
 import mongoose from "mongoose";
 import RoleModel from "../model/role.model.js";
 import UserModel from "../model/user.model.js";
-import { recordAuditLog } from "../utils/auditLogger.js";
 import {
   sendCreatedResponse,
   sendSuccessResponse,
@@ -40,12 +39,6 @@ export const SYSTEM_PERMISSIONS = [
     name: "System Settings",
     category: "Administration",
     description: "Configure system-wide settings, shifts, policies, and master parameters",
-  },
-  {
-    id: "view_audit_logs",
-    name: "View Audit Logs",
-    category: "Security & Audit",
-    description: "Access and inspect administrative action history and security audit logs",
   },
   {
     id: "document_verification",
@@ -115,8 +108,6 @@ const PERMISSION_ALIAS_MAP = {
   "view reports": "export_reports",
   system_settings: "system_settings",
   "system settings": "system_settings",
-  view_audit_logs: "view_audit_logs",
-  "view audit logs": "view_audit_logs",
   doc_verification: "doc_verification",
   document_verification: "doc_verification",
   "document verification": "doc_verification",
@@ -342,17 +333,6 @@ export class RoleController {
         createdBy: req.user?._id || null,
       });
 
-      await recordAuditLog(req, {
-        action: "Created New Role",
-        category: "Security",
-        description: `Created custom role '${newRole.roleTitle}' with ${newRole.permissions.length} privilege(s)`,
-        targetResource: newRole.roleTitle,
-        diff: {
-          before: "None",
-          after: `Role: ${newRole.roleTitle} (${newRole.permissions.length} Privileges)`,
-        },
-      });
-
       return sendCreatedResponse(res, "Custom role created successfully!", {
         ...newRole.toObject(),
         assignedUsersCount: 0,
@@ -441,17 +421,6 @@ export class RoleController {
       role.updatedBy = req.user?._id || null;
       await role.save();
 
-      await recordAuditLog(req, {
-        action: "Updated Role",
-        category: "Security",
-        description: `Updated configuration for role '${role.roleTitle}'`,
-        targetResource: role.roleTitle,
-        diff: {
-          before: `Role: ${role.roleTitle}`,
-          after: `Role: ${role.roleTitle} (${role.permissions?.length || 0} Privileges)`,
-        },
-      });
-
       return sendSuccessResponse(res, "Role updated successfully", role);
     } catch (error) {
       console.error("Update Role Error:", error);
@@ -485,32 +454,9 @@ export class RoleController {
         );
       }
 
-      const oldPermissions = [...(role.permissions || [])];
-      const cleaned = Array.from(new Set(finalPerms.map((p) => String(p).trim()).filter(Boolean)));
-
       role.permissions = cleaned;
       role.updatedBy = req.user?._id || null;
       await role.save();
-
-      const granted = cleaned.filter((p) => !oldPermissions.includes(p));
-      const revoked = oldPermissions.filter((p) => !cleaned.includes(p));
-      let actionDesc = `Updated privileges for ${role.roleTitle} role`;
-      if (granted.length) {
-        actionDesc = `Granted '${granted.join(", ")}' permission to ${role.roleTitle} role`;
-      } else if (revoked.length) {
-        actionDesc = `Revoked '${revoked.join(", ")}' permission from ${role.roleTitle} role`;
-      }
-
-      await recordAuditLog(req, {
-        action: "Modified Role Privileges",
-        category: "Security",
-        description: actionDesc,
-        targetResource: role.roleTitle,
-        diff: {
-          before: oldPermissions.length ? oldPermissions.join(", ") : "No permissions",
-          after: cleaned.length ? cleaned.join(", ") : "No permissions",
-        },
-      });
 
       return sendSuccessResponse(
         res,
@@ -549,21 +495,9 @@ export class RoleController {
         newStatus = !role.isActive;
       }
 
-      const oldStatus = role.isActive;
       role.isActive = newStatus;
       role.updatedBy = req.user?._id || null;
       await role.save();
-
-      await recordAuditLog(req, {
-        action: "Role Status Changed",
-        category: "Security",
-        description: `Toggled status of role '${role.roleTitle}' to ${role.isActive ? "Active" : "Inactive"}`,
-        targetResource: role.roleTitle,
-        diff: {
-          before: `Status: ${oldStatus ? "Active" : "Inactive"}`,
-          after: `Status: ${role.isActive ? "Active" : "Inactive"}`,
-        },
-      });
 
       return sendSuccessResponse(
         res,
@@ -601,17 +535,6 @@ export class RoleController {
       }
 
       await RoleModel.findByIdAndDelete(id);
-
-      await recordAuditLog(req, {
-        action: "Deleted Role",
-        category: "Security",
-        description: `Deleted role '${role.roleTitle}'`,
-        targetResource: role.roleTitle,
-        diff: {
-          before: `Role: ${role.roleTitle} (${role.permissions.length} Privileges)`,
-          after: "Role Deleted",
-        },
-      });
 
       return sendSuccessResponse(res, `Role '${role.roleTitle}' deleted successfully.`);
     } catch (error) {
@@ -677,17 +600,6 @@ export class RoleController {
           },
         }
       );
-
-      await recordAuditLog(req, {
-        action: "Assigned Role to User",
-        category: "Security",
-        description: `Assigned role '${role.roleTitle}' to ${updateResult.modifiedCount} user(s)`,
-        targetResource: role.roleTitle,
-        diff: {
-          before: "Unassigned / Previous Role",
-          after: `Assigned Role: ${role.roleTitle} (${updateResult.modifiedCount} User${updateResult.modifiedCount === 1 ? "" : "s"})`,
-        },
-      });
 
       return sendSuccessResponse(res, `Assigned role '${role.roleTitle}' to ${updateResult.modifiedCount} user(s).`, {
         roleId: role._id,
@@ -1016,17 +928,6 @@ export class RoleController {
 
       await user.save();
 
-      await recordAuditLog(req, {
-        action: "Updated User Permissions",
-        category: "Security",
-        description: `Updated permissions for ${user.name || user.email} (${(user.permissions || []).length} privileges)`,
-        targetResource: user.name || user.email,
-        diff: {
-          before: oldPermissions.length ? oldPermissions.join(", ") : "Inherited from role",
-          after: (user.permissions || []).join(", ") || "None",
-        },
-      });
-
       return sendSuccessResponse(
         res,
         `Permissions updated for '${user.name || user.email}'`,
@@ -1085,20 +986,8 @@ export class RoleController {
         }
       }
 
-      const prevStatus = user.employeeStatus || "Active";
       user.employeeStatus = targetActive ? "Active" : "Inactive";
       await user.save();
-
-      await recordAuditLog(req, {
-        action: "User Access Status Changed",
-        category: "Security",
-        description: `Set access status of '${user.name || user.email}' to ${user.employeeStatus}`,
-        targetResource: user.name || user.email,
-        diff: {
-          before: prevStatus,
-          after: user.employeeStatus,
-        },
-      });
 
       return sendSuccessResponse(
         res,

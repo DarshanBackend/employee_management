@@ -11,7 +11,6 @@ import DocumentTemplateModel from "../model/documentTemplate.model.js";
 import { uploadFile, deleteFileFromS3, listBucketObjects } from "../middleware/imageupload.js";
 import bcrypt from "bcryptjs";
 import transporter from "../utils/Email.config.js";
-import { recordAuditLog } from "../utils/auditLogger.js";
 import { persistSalaryIncrementRecord } from "./salaryIncrement.controller.js";
 import XLSX from "xlsx";
 
@@ -434,17 +433,6 @@ export class EmployeeController {
         .populate("designation", "designationName level icon")
         .populate("shift", "shiftName startTime endTime durationHours workHoursDisplay breakTime teaBreaks color")
         .populate("customRole", "roleTitle category badgeColor permissions");
-
-      await recordAuditLog(req, {
-        action: "Onboarded New Employee",
-        category: "Employees",
-        description: `Created employee profile for ${fullName} (${empId})`,
-        targetResource: `${fullName} (${empId})`,
-        diff: {
-          before: "None",
-          after: `Employee Status: ${employeeStatus || "Active"} (${empId})${parsedSalary > 0 ? `, Salary: ${parsedSalary} ${salaryCurrency}` : ""}`,
-        },
-      });
 
       const resultObj = populatedEmployee.toObject();
       resultObj.weeklyOff = employee.shiftAndSchedule?.weeklyOff || "Sat - Sun";
@@ -1813,13 +1801,6 @@ export class EmployeeController {
         }
       }
 
-      await recordAuditLog(req, {
-        action: "Employee Deleted",
-        category: "Employees",
-        description: `Deleted employee profile for ${employee.name || employee.firstName || "Employee"} (${employee.employeeId || ""})`,
-        targetResource: `${employee.name || employee.firstName || "Employee"} (${employee.employeeId || ""})`,
-      });
-
       await UserModel.findByIdAndDelete(id);
 
       return res.status(200).json({
@@ -1857,17 +1838,6 @@ export class EmployeeController {
       const oldStatus = employee.employeeStatus || "Probation";
       employee.employeeStatus = status;
       await employee.save();
-
-      await recordAuditLog(req, {
-        action: `Status Change to ${status}`,
-        category: "Employees",
-        description: `Completed probation review for ${employee.name || employee.firstName || "Employee"} (${employee.employeeId || ""})`,
-        targetResource: `${employee.name || employee.firstName || "Employee"} (${employee.employeeId || ""})`,
-        diff: {
-          before: `Employee Status: ${oldStatus}`,
-          after: `Employee Status: ${status}`,
-        },
-      });
 
       return res.status(200).json({
         success: true,

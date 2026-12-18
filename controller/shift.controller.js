@@ -3,7 +3,6 @@ import ShiftModel from "../model/shift.model.js";
 import ShiftRosterModel from "../model/shiftRoster.model.js";
 import UserModel from "../model/user.model.js";
 import DepartmentModel from "../model/department.model.js";
-import { recordAuditLog } from "../utils/auditLogger.js";
 import {
   sendCreatedResponse,
   sendSuccessResponse,
@@ -468,17 +467,6 @@ export class ShiftController {
         status: "Active",
       });
 
-      await recordAuditLog(req, {
-        action: "Created New Shift",
-        category: "Attendance & Shifts",
-        description: `Created shift ${cleanShiftName} (${startTime.trim()} - ${endTime.trim()})`,
-        targetResource: cleanShiftName,
-        diff: {
-          before: "None",
-          after: `Timing: ${startTime.trim()} - ${endTime.trim()} (${workHoursDisplay})`,
-        },
-      });
-
       return sendCreatedResponse(res, "Shift created successfully!", {
         ...newShift.toObject(),
         assignedCount: 0,
@@ -776,17 +764,6 @@ export class ShiftController {
         );
       }
 
-      await recordAuditLog(req, {
-        action: "Updated Shift",
-        category: "Attendance & Shifts",
-        description: `Updated shift details for ${shift.shiftName}`,
-        targetResource: shift.shiftName,
-        diff: {
-          before: `Old Shift Name: ${oldName}`,
-          after: `Shift: ${shift.shiftName} (${shift.startTime} - ${shift.endTime})`,
-        },
-      });
-
       return sendSuccessResponse(res, "Shift updated successfully!", shift);
     } catch (error) {
       console.error("Update Shift Error:", error);
@@ -870,14 +847,6 @@ export class ShiftController {
       }
 
       await ShiftModel.findByIdAndDelete(id);
-
-      await recordAuditLog(req, {
-        action: "Permanently Deleted Shift",
-        category: "Attendance & Shifts",
-        description: `Permanently deleted shift '${shift.shiftName}' from database. Reassigned ${assignedCount} employee(s) to ${fallbackShift ? fallbackShift.shiftName : "None"
-          }`,
-        targetResource: shift.shiftName,
-      });
 
       return sendSuccessResponse(res, `Shift '${shift.shiftName}' permanently deleted from database successfully`, {
         deletedShiftId: id,
@@ -1179,12 +1148,6 @@ export class ShiftController {
           savedResults.push(updated);
         }
 
-        await recordAuditLog(req, {
-          action: "Bulk Updated Weekly Shift Roster",
-          category: "Attendance & Shifts",
-          description: `Updated weekly shift roster for ${savedResults.length} employees`,
-        });
-
         return sendSuccessResponse(res, "Bulk roster updated successfully!", savedResults);
       }
 
@@ -1216,13 +1179,6 @@ export class ShiftController {
         },
         { new: true, upsert: true }
       );
-
-      await recordAuditLog(req, {
-        action: "Updated Employee Weekly Roster",
-        category: "Attendance & Shifts",
-        description: `Updated roster for ${employee.name || employee.employeeId} (${finalWeekStartDate} - ${finalWeekEndDate})`,
-        targetResource: employee.name || employee.employeeId,
-      });
 
       return sendSuccessResponse(res, "Employee weekly roster assigned successfully!", updatedRoster);
     } catch (error) {
@@ -1270,13 +1226,6 @@ export class ShiftController {
           },
         }
       );
-
-      await recordAuditLog(req, {
-        action: "Assigned Shift To Employees",
-        category: "Attendance & Shifts",
-        description: `Assigned shift ${shift.shiftName} to ${targetIds.length} employee(s)`,
-        targetResource: shift.shiftName,
-      });
 
       return sendSuccessResponse(res, `Successfully assigned ${targetIds.length} employee(s) to '${shift.shiftName}'`, {
         shiftId: shift._id,

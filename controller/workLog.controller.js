@@ -5,7 +5,6 @@ import UserModel from "../model/user.model.js";
 import DepartmentModel from "../model/department.model.js";
 import "../model/designation.model.js";
 import ShiftModel from "../model/shift.model.js";
-import { recordAuditLog } from "../utils/auditLogger.js";
 import { notifyAdmins, notifyUser } from "../utils/notification.util.js";
 import {
   sendCreatedResponse,
@@ -409,13 +408,6 @@ export class WorkLogController {
         });
       }
 
-      await recordAuditLog(req, {
-        action: isUpdate ? "Updated Daily Work" : "Submitted Daily Work",
-        category: "Employees",
-        description: `${employeeDoc.name} ${isUpdate ? "updated" : "submitted"} daily work for ${formattedDate}`,
-        targetResource: `${employeeDoc.name} (${targetDate})`,
-      });
-
       if (!isUpdate) {
         notifyAdmins({
           title: "Daily Work Submitted",
@@ -512,13 +504,6 @@ export class WorkLogController {
       workLog.editExpiresAt = win.windowExpiresAt || workLog.editExpiresAt;
 
       await workLog.save();
-
-      await recordAuditLog(req, {
-        action: "Edited Daily Work",
-        category: "Employees",
-        description: `Employee updated daily work for ${workLog.formattedDate || workLog.date}`,
-        targetResource: `${workLog.employeeName || "Employee"} (${workLog.date})`,
-      });
 
       const attMap = attendance
         ? new Map([[`${String(employeeId)}_${workLog.date}`, attendance]])
@@ -905,13 +890,6 @@ export class WorkLogController {
         });
       }
 
-      await recordAuditLog(req, {
-        action: wasExistingActive ? "Admin Updated Employee Work" : "Admin Added Employee Work",
-        category: "Employees",
-        description: `Admin ${wasExistingActive ? "updated" : "added"} daily work for ${employeeDoc.name} (${formattedDate})`,
-        targetResource: `${employeeDoc.name} (${targetDate})`,
-      });
-
       notifyUser(employeeDoc._id, {
         title: wasExistingActive ? "Daily Work Updated by Admin" : "Daily Work Added by Admin",
         message: `Admin ${wasExistingActive ? "updated" : "added"} your work entry for ${formattedDate}.`,
@@ -1044,13 +1022,6 @@ export class WorkLogController {
 
       await workLog.save();
 
-      await recordAuditLog(req, {
-        action: "Admin Edited Employee Work",
-        category: "Employees",
-        description: `Admin edited daily work for ${workLog.employeeName} (${workLog.formattedDate || workLog.date})`,
-        targetResource: `${workLog.employeeName || "Employee"} (${workLog.date})`,
-      });
-
       notifyUser(workLog.employee, {
         title: "Daily Work Updated by Admin",
         message: `Admin updated your work log for ${workLog.formattedDate || workLog.date}.`,
@@ -1089,13 +1060,6 @@ export class WorkLogController {
       }
 
       await WorkLogModel.deleteOne({ _id: workLog._id });
-
-      await recordAuditLog(req, {
-        action: "Deleted Employee Work Log",
-        category: "Employees",
-        description: `Admin deleted work log for ${workLog.employeeName} (${workLog.formattedDate || workLog.date})`,
-        targetResource: `${workLog.employeeName || "Employee"} (${workLog.date})`,
-      });
 
       return sendSuccessResponse(res, "Employee work deleted successfully");
     } catch (error) {

@@ -12,7 +12,6 @@ import {
   sendForbiddenResponse,
   sendErrorResponse,
 } from "../utils/Response.utils.js";
-import { recordAuditLog } from "../utils/auditLogger.js";
 import { notifyAdmins } from "../utils/notification.util.js";
 
 const formatDDMMYYYY = (input) => {

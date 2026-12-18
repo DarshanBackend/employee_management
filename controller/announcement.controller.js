@@ -14,7 +14,6 @@ import {
   sendNotFoundResponse,
   sendErrorResponse,
 } from "../utils/Response.utils.js";
-import { recordAuditLog } from "../utils/auditLogger.js";
 
 const formatNoticeDate = (date) => {
   if (!date) return "";
@@ -322,17 +321,6 @@ export class AnnouncementController {
         formattedDate,
         priority: validatedPriority,
         status: validatedStatus,
-      });
-
-      await recordAuditLog(req, {
-        action: "Created Company Announcement",
-        category: "Announcements",
-        description: `Published notice '${newAnnouncement.title}' for ${newAnnouncement.recipient} (${newAnnouncement.targetType})`,
-        targetResource: newAnnouncement.title,
-        diff: {
-          before: "None",
-          after: `Title: ${newAnnouncement.title} | Target: ${newAnnouncement.targetType} | Recipient: ${newAnnouncement.recipient}`,
-        },
       });
 
       if (resolution.resolvedTargetType === "All Employees") {
@@ -766,13 +754,6 @@ export class AnnouncementController {
       if (!item) {
         return sendNotFoundResponse(res, "Announcement not found");
       }
-
-      await recordAuditLog(req, {
-        action: "Deleted Company Announcement",
-        category: "Announcements",
-        description: `Deleted notice '${item.title}'`,
-        targetResource: item.title,
-      });
 
       return sendSuccessResponse(res, "Announcement deleted successfully");
     } catch (error) {

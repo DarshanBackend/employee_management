@@ -16,22 +16,6 @@ import {
   sendBadRequestResponse,
   sendNotFoundResponse,
 } from "../utils/Response.utils.js";
-import { recordAuditLog } from "../utils/auditLogger.js";
-
-const safeAuditLog = async (req, action, description) => {
-  try {
-    if (typeof recordAuditLog === "function") {
-      await recordAuditLog(req, {
-        action,
-        category: "Documents",
-        description,
-        targetResource: "DocumentTemplate",
-      });
-    }
-  } catch (e) {
-  }
-};
-
 const CATEGORY_COLORS = {
   Recruitment: "#10B981",
   "Exit Management": "#6366F1",
@@ -557,12 +541,6 @@ export class DocumentTemplateController {
         createdBy: req.user?._id || null,
       });
 
-      await safeAuditLog(
-        req,
-        "CREATE_DOCUMENT_TEMPLATE",
-        `Created template '${newTemplate.templateTitle}' (${newTemplate.category})`
-      );
-
       return sendCreatedResponse(
         res,
         "Document template created successfully!",
@@ -654,12 +632,6 @@ export class DocumentTemplateController {
       template.updatedBy = req.user?._id || null;
       await template.save();
 
-      await safeAuditLog(
-        req,
-        "UPDATE_DOCUMENT_TEMPLATE",
-        `Updated template '${template.templateTitle}'`
-      );
-
       return sendSuccessResponse(
         res,
         "Document template updated successfully!",
@@ -722,12 +694,6 @@ export class DocumentTemplateController {
       }
 
       await DocumentTemplateModel.findByIdAndDelete(id);
-
-      await safeAuditLog(
-        req,
-        "DELETE_DOCUMENT_TEMPLATE",
-        `Permanently deleted template '${template.templateTitle}' from database and AWS S3`
-      );
 
       return sendSuccessResponse(res, "Document template permanently deleted from database and AWS S3 successfully!", {
         _id: template._id,
@@ -843,12 +809,6 @@ export class DocumentTemplateController {
           console.warn("Could not save to DocumentModel:", docErr.message);
         }
       }
-
-      await safeAuditLog(
-        req,
-        "GENERATE_DOCUMENT",
-        `Generated '${template.templateTitle}' for employee ${variableValues["{EMPLOYEE_NAME}"]}`
-      );
 
       return sendSuccessResponse(res, "Official document generated successfully!", {
         templateId: template._id,

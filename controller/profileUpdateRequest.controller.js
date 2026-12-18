@@ -1,7 +1,6 @@
 import mongoose from "mongoose";
 import ProfileUpdateRequestModel from "../model/profileUpdateRequest.model.js";
 import UserModel from "../model/user.model.js";
-import { recordAuditLog } from "../utils/auditLogger.js";
 import { notifyAdmins, notifyUser } from "../utils/notification.util.js";
 import {
   sendSuccessResponse,
@@ -84,13 +83,6 @@ export class ProfileUpdateRequestController {
       });
 
       await newRequest.save();
-
-      await recordAuditLog(req, {
-        action: "Submitted Profile Update Request",
-        category: "Employee Management",
-        description: `${employee.name || "Employee"} requested update for '${normalizedField}'`,
-        targetResource: `Employee: ${employee.name || employee.employeeId}`,
-      });
 
       await notifyAdmins({
         title: "Profile Update Request",
@@ -257,13 +249,6 @@ export class ProfileUpdateRequestController {
         .populate("department", "departmentName icon color")
         .populate("designation", "designationName level icon")
         .populate("shift", "shiftName startTime endTime durationHours workHoursDisplay breakTime teaBreaks color");
-
-      await recordAuditLog(req, {
-        action: "Updated Contact & Personal Information",
-        category: "Employee Management",
-        description: `${employee.name || "Employee"} updated contact & personal details`,
-        targetResource: `Employee: ${employee.name || employee.employeeId}`,
-      });
 
       const userObj = updatedUser.toObject();
       userObj.departmentName = updatedUser.department?.departmentName || "";
@@ -446,13 +431,6 @@ export class ProfileUpdateRequestController {
       request.actionAt = new Date();
       await request.save();
 
-      await recordAuditLog(req, {
-        action: `${isApprove ? "Approved" : "Rejected"} Profile Update Request`,
-        category: "Employee Management",
-        description: `${isApprove ? "Approved" : "Rejected"} update for '${request.fieldToUpdate}' of ${request.employee?.name || "Employee"}`,
-        targetResource: `${request.employee?.name || "Employee"} - ${request.fieldToUpdate}`,
-      });
-
       await notifyUser(request.employee?._id || request.employee, {
         title: `Profile Update Request ${isApprove ? "Approved" : "Rejected"}`,
         message: `Your profile update request for '${request.fieldToUpdate}' has been ${isApprove ? "approved" : "rejected"} by Admin.${!isApprove && adminRemarks ? ` Reason: ${adminRemarks}` : ""}`,
@@ -506,13 +484,6 @@ export class ProfileUpdateRequestController {
       }
 
       await ProfileUpdateRequestModel.findByIdAndDelete(id);
-
-      await recordAuditLog(req, {
-        action: "Deleted Profile Update Request",
-        category: "Employee Management",
-        description: `${req.user?.name || "User"} deleted profile update request for '${request.fieldToUpdate}'`,
-        targetResource: `Employee: ${request.employee?.name || request.employee}`,
-      });
 
       return sendSuccessResponse(
         res,

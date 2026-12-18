@@ -12,7 +12,6 @@ import {
   sendBadRequestResponse,
   sendNotFoundResponse,
 } from "../utils/Response.utils.js";
-import { recordAuditLog } from "../utils/auditLogger.js";
 import { notifyAdmins, notifyUser } from "../utils/notification.util.js";
 import path from "path";
 import fs from "fs";
@@ -584,17 +583,6 @@ export class DocumentController {
       });
 
       const empName = employeeDoc.name || `${employeeDoc.firstName || ""} ${employeeDoc.lastName || ""}`.trim();
-      await recordAuditLog(req, {
-        action: "Uploaded Employee Document",
-        category: "Employees",
-        description: `Uploaded ${resolvedCategory} document '${rawTitle.trim()}' for ${empName} (${employeeDoc.employeeId || "EMP"})`,
-        targetResource: `${rawTitle.trim()} - ${empName}`,
-        diff: {
-          before: "None",
-          after: `Category: ${resolvedCategory} | Status: ${status}`,
-        },
-      });
-
       if (isEmployeeUser) {
         await notifyAdmins({
           title: "New Document Uploaded",
@@ -755,17 +743,6 @@ export class DocumentController {
       const emp = doc.employee || {};
       const empName = emp.name || `${emp.firstName || ""} ${emp.lastName || ""}`.trim();
 
-      await recordAuditLog(req, {
-        action: `Document Status ${verificationStatus}`,
-        category: "Employees",
-        description: `Updated verification status of ${doc.documentTitle} for ${empName} to ${verificationStatus}`,
-        targetResource: `${doc.documentTitle} - ${empName}`,
-        diff: {
-          before: `Status: ${oldStatus}`,
-          after: `Status: ${verificationStatus}`,
-        },
-      });
-
       await notifyUser(doc.employee?._id || doc.employee, {
         title: `Document ${verificationStatus}`,
         message: `Your document '${doc.documentTitle}' status has been updated to '${verificationStatus}'.${rejectionReason ? ` Reason: ${rejectionReason}` : ""}`,
@@ -826,20 +803,6 @@ export class DocumentController {
       }
 
       await DocumentModel.findByIdAndDelete(id);
-
-      const emp = doc.employee || {};
-      const empName = emp.name || `${emp.firstName || ""} ${emp.lastName || ""}`.trim();
-
-      await recordAuditLog(req, {
-        action: "Deleted Employee Document",
-        category: "Employees",
-        description: `Permanently deleted ${doc.documentTitle} for ${empName} (${emp.employeeId || "EMP"})`,
-        targetResource: `${doc.documentTitle} - ${empName}`,
-        diff: {
-          before: `Document: ${doc.fileName} (${doc.documentCategory})`,
-          after: "Permanently Deleted",
-        },
-      });
 
       return sendSuccessResponse(res, "Document deleted successfully", {
         deletedId: id,

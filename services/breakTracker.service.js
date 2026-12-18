@@ -319,9 +319,29 @@ export const syncAttendanceBreakStatus = (attendance, shift = null, now = new Da
       modified = true;
     }
   } else {
+    const checkInDtForBreaks = new Date(attendance.checkInTime);
     for (const brk of attendance.breaks) {
       const startDt = combineDateAndTimeWithShift(attendanceDateStr, brk.scheduledStartTime, shiftStartTime);
       const endDt = combineDateAndTimeWithShift(attendanceDateStr, brk.scheduledEndTime, shiftStartTime);
+
+      if (brk.status === "Completed" || brk.resumedAt) {
+        continue;
+      }
+
+      if (checkInDtForBreaks >= endDt) {
+        if (brk.status !== "Skipped") {
+          brk.status = "Skipped";
+          brk.autoStopped = false;
+          brk.stoppedAt = null;
+          brk.stoppedAtDisplay = null;
+          brk.resumedAt = null;
+          brk.resumedAtDisplay = null;
+          brk.lateResumeMinutes = 0;
+          brk.resumeNotificationSent = false;
+          modified = true;
+        }
+        continue;
+      }
 
       if (now < startDt && (brk.autoStopped === false || brk.status !== "Scheduled")) {
         brk.status = "Scheduled";
@@ -335,16 +355,13 @@ export const syncAttendanceBreakStatus = (attendance, shift = null, now = new Da
         modified = true;
       }
 
-      if (brk.status === "Completed" || brk.resumedAt) {
-        continue;
-      }
-
       if (now >= startDt && now < endDt) {
+        const effectiveStopDt = new Date(Math.max(startDt.getTime(), checkInDtForBreaks.getTime()));
         if (brk.status !== "Active") {
           brk.status = "Active";
           brk.autoStopped = true;
-          brk.stoppedAt = brk.stoppedAt || startDt;
-          brk.stoppedAtDisplay = brk.stoppedAtDisplay || brk.scheduledStartTime;
+          brk.stoppedAt = brk.stoppedAt || effectiveStopDt;
+          brk.stoppedAtDisplay = brk.stoppedAtDisplay || formatTimeDisplay(effectiveStopDt);
           modified = true;
         }
 

@@ -12,7 +12,6 @@ import AttendanceModel from "../model/attendance.model.js";
 import LeaveModel from "../model/leave.model.js";
 import "../model/leaveType.model.js";
 import PayrollRunModel from "../model/payrollRun.model.js";
-import { recordAuditLog } from "../utils/auditLogger.js";
 import { notifyUser, notifyAdmins } from "../utils/notification.util.js";
 import {
   sendSuccessResponse,
@@ -705,17 +704,6 @@ export class PayrollController {
 
       settings.updatedBy = req.user?._id || null;
       await settings.save();
-
-      await recordAuditLog(req, {
-        action: "Updated Payroll Settings",
-        category: "Payroll",
-        description: `Updated payroll cycle (${settings.payCycleAndSchedule?.payFrequency || "Monthly"}) and statutory rules`,
-        targetResource: "Company Payroll Settings",
-        diff: {
-          before: "Previous Payroll Configuration",
-          after: `Pay Frequency: ${settings.payCycleAndSchedule?.payFrequency || "Monthly"}, Basic: ${settings.salaryComponents?.basicSalaryPercentage || 40}%`,
-        },
-      });
 
       return sendSuccessResponse(
         res,
@@ -1493,17 +1481,6 @@ export class PayrollController {
         });
       }
 
-      await recordAuditLog(req, {
-        action: "Executed Monthly Payroll",
-        category: "Payroll",
-        description: `Executed payroll run for ${cycleName} with ${payslips.length} employees`,
-        targetResource: cycleName,
-        diff: {
-          before: "Pending",
-          after: `Gross: ₹${grossTotal}, Net: ₹${netDisbursement}, Payslips: ${payslips.length}`,
-        },
-      });
-
       for (const p of payslips) {
         notifyUser(p.employee, {
           title: "Monthly Salary Processed",
@@ -2179,17 +2156,6 @@ export class PayrollController {
 
         await run.save();
 
-        await recordAuditLog(req, {
-          action: `${isAccept ? "Accepted" : "Rejected"} Employee Payroll`,
-          category: "Payroll",
-          description: `${isAccept ? "Accepted" : "Rejected"} payroll for ${targetPayslip.name || "Employee"} (${run.cycle})`,
-          targetResource: `${run.cycle} - ${targetPayslip.name || employeeId}`,
-          diff: {
-            before: prevPayslipStatus,
-            after: targetPayslip.status,
-          },
-        });
-
         notifyUser(targetPayslip.employee, {
           title: `Payroll ${isAccept ? "Approved" : "Rejected"}`,
           message: isAccept
@@ -2236,17 +2202,6 @@ export class PayrollController {
       }
 
       await run.save();
-
-      await recordAuditLog(req, {
-        action: `${isAccept ? "Accepted" : "Rejected"} Payroll Run`,
-        category: "Payroll",
-        description: `${isAccept ? "Accepted" : "Rejected"} payroll run for ${run.cycle} (${run.totalEmployees} employees)`,
-        targetResource: run.cycle,
-        diff: {
-          before: previousStatus,
-          after: run.status,
-        },
-      });
 
       if (Array.isArray(run.payslips)) {
         for (const p of run.payslips) {

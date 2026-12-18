@@ -8,7 +8,6 @@ import UserModel from "../model/user.model.js";
 import DepartmentModel from "../model/department.model.js";
 import DesignationModel from "../model/designation.model.js";
 import AttendanceRuleModel from "../model/attendanceRule.model.js";
-import { recordAuditLog } from "../utils/auditLogger.js";
 import { notifyAdmins, notifyUser } from "../utils/notification.util.js";
 import {
   sendCreatedResponse,
@@ -1280,13 +1279,6 @@ export class AttendanceController {
         "name firstName lastName employeeId avatarUrl email department designation"
       );
 
-      await recordAuditLog(req, {
-        action: "Submitted Attendance Regularization Request",
-        category: "Attendance & Regularization",
-        description: `Submitted ${correctionType.trim()} request for ${displayDate} (${requestedTimestamp.trim()})`,
-        targetResource: `${displayDate} - ${correctionType.trim()}`,
-      });
-
       const regEmpName =
         req.user?.name ||
         `${req.user?.firstName || ""} ${req.user?.lastName || ""}`.trim() ||
@@ -1574,14 +1566,6 @@ export class AttendanceController {
 
       await request.save();
 
-      await recordAuditLog(req, {
-        action: `${isApprove ? "Approved" : "Rejected"} Attendance Regularization`,
-        category: "Attendance & Regularization",
-        description: `${isApprove ? "Approved" : "Rejected"} ${request.correctionType} for ${request.employee?.name || "Employee"
-          } on ${request.formattedDate}`,
-        targetResource: `${request.employee?.name} - ${request.formattedDate}`,
-      });
-
       const regAdminName =
         req.user?.name ||
         `${req.user?.firstName || ""} ${req.user?.lastName || ""}`.trim() ||
@@ -1697,13 +1681,6 @@ export class AttendanceController {
 
       const result = await resumeEmployeeTracker(attendance, now, activeShift?.startTime);
 
-      await recordAuditLog(req, {
-        action: "Started / Resumed Attendance Tracker",
-        category: "Attendance & Breaks",
-        description: `Employee resumed tracker. ${result.penaltyMessage}`,
-        targetResource: `${attendance.date} - Tracker Resumed`,
-      });
-
       let responseMsg = "";
       if (result.resumedType === "MANUAL_PAUSE") {
         responseMsg =
@@ -1803,13 +1780,6 @@ export class AttendanceController {
       const reason = body.reason || body.breakName || "Manual Pause / Personal Reason";
 
       await pauseEmployeeTracker(attendance, reason, now);
-
-      await recordAuditLog(req, {
-        action: "Paused Attendance Tracker",
-        category: "Attendance & Breaks",
-        description: `Employee paused tracker. Reason: ${reason}`,
-        targetResource: `${attendance.date} - ${reason}`,
-      });
 
       const dailyWorkStatus = await getTodayWorkStatusForEmployee(
         employeeId,
@@ -2900,17 +2870,6 @@ export class AttendanceController {
         targetEmployee?.name ||
         `${targetEmployee?.firstName || ""} ${targetEmployee?.lastName || ""}`.trim() ||
         "Employee";
-
-      await recordAuditLog(req, {
-        action: "UPDATE",
-        category: "Attendance",
-        description: `Admin updated attendance status from '${oldStatus}' to '${attendance.status}' for ${empName} on ${attendance.date}`,
-        targetResource: "Attendance",
-        diff: {
-          before: `Status: ${oldStatus}`,
-          after: `Status: ${attendance.status}, Notes: ${attendance.notes || "None"}`,
-        },
-      });
 
       if (targetEmployee?._id) {
         await notifyUser(targetEmployee._id, {

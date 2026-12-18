@@ -4,7 +4,6 @@ import LeaveTypeModel from "../model/leaveType.model.js";
 import LeavePolicyModel from "../model/leavePolicy.model.js";
 import AttendanceModel from "../model/attendance.model.js";
 import UserModel from "../model/user.model.js";
-import { recordAuditLog } from "../utils/auditLogger.js";
 import { notifyAdmins, notifyUser } from "../utils/notification.util.js";
 import {
   getNormalizedDateString,
@@ -346,13 +345,6 @@ export class LeaveController {
         appliedAt: new Date(),
       });
 
-      await recordAuditLog(req, {
-        action: "Applied for Leave",
-        category: "Leave Management",
-        description: `Applied for ${totalDays} day(s) ${leaveTypeDoc.leaveTypeName} (${formattedFromDate} to ${formattedToDate})`,
-        targetResource: `${formattedFromDate} to ${formattedToDate} - ${leaveTypeDoc.leaveTypeName}`,
-      });
-
       const empUser = await UserModel.findById(employeeId)
         .select("name firstName lastName employeeId avatarUrl email department")
         .populate("department", "departmentName")
@@ -598,13 +590,6 @@ export class LeaveController {
       leave.status = "Cancelled";
       await leave.save();
 
-      await recordAuditLog(req, {
-        action: "Cancelled Leave Application",
-        category: "Leave Management",
-        description: `Cancelled leave application for ${leave.leaveTypeName} (${leave.formattedFromDate} to ${leave.formattedToDate})`,
-        targetResource: `${leave.formattedFromDate} - ${leave.leaveTypeName}`,
-      });
-
       const cancelEmpName =
         req.user?.name ||
         `${req.user?.firstName || ""} ${req.user?.lastName || ""}`.trim() ||
@@ -798,13 +783,6 @@ export class LeaveController {
       }
 
       await leave.save();
-
-      await recordAuditLog(req, {
-        action: `${isApprove ? "Approved" : "Rejected"} Leave Application`,
-        category: "Leave Management",
-        description: `${isApprove ? "Approved" : "Rejected"} ${leave.leaveTypeName} for ${leave.employee?.name || "Employee"} (${leave.formattedFromDate} to ${leave.formattedToDate})`,
-        targetResource: `${leave.employee?.name} - ${leave.leaveTypeName}`,
-      });
 
       const adminActionName =
         req.user?.name ||
