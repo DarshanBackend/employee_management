@@ -109,7 +109,10 @@ export const evaluateWorkWindowForAttendance = (
       const pausedAt = getLatestPauseTimestamp(attendance);
       if (pausedAt) {
         anchorTime = pausedAt;
-        triggerType = "TRACKER_STOPPED";
+        triggerType =
+          attendance.activePause?.reason === "Shift End Time Reached"
+            ? "SHIFT_COMPLETED"
+            : "TRACKER_STOPPED";
       }
     }
   }

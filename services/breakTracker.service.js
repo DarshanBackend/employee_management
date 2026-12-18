@@ -287,115 +287,145 @@ export const syncAttendanceBreakStatus = (attendance, shift = null, now = new Da
 
   const attendanceDateStr = attendance.date;
   const shiftStartTime = shift?.startTime || "09:00 AM";
+  const shiftEndTime = shift?.endTime || null;
+  const shiftEndDt = shiftEndTime
+    ? combineDateAndTimeWithShift(attendanceDateStr, shiftEndTime, shiftStartTime)
+    : null;
+  const isShiftEndReached = Boolean(shiftEndDt && now >= shiftEndDt);
+
   let activeBreakFound = null;
   let pendingResumeBreakFound = null;
   let shouldNotifyResume = false;
   let breakToNotify = null;
+  let shouldNotifyShiftComplete = false;
 
-  for (const brk of attendance.breaks) {
-    const startDt = combineDateAndTimeWithShift(attendanceDateStr, brk.scheduledStartTime, shiftStartTime);
-    const endDt = combineDateAndTimeWithShift(attendanceDateStr, brk.scheduledEndTime, shiftStartTime);
-
-    if (now < startDt && (brk.autoStopped === false || brk.status !== "Scheduled")) {
-      brk.status = "Scheduled";
-      brk.autoStopped = false;
-      brk.stoppedAt = null;
-      brk.stoppedAtDisplay = null;
-      brk.resumedAt = null;
-      brk.resumedAtDisplay = null;
-      brk.lateResumeMinutes = 0;
-      brk.resumeNotificationSent = false;
+  if (isShiftEndReached) {
+    if (attendance.activeBreak && (attendance.activeBreak.name || attendance.activeBreak.breakType)) {
+      attendance.activeBreak = null;
       modified = true;
     }
+    if (attendance.trackerStatus !== "STOPPED" && attendance.trackerStatus !== "COMPLETED") {
+      const checkInDtForStop = new Date(attendance.checkInTime);
+      const stopAnchor = new Date(Math.max(shiftEndDt.getTime(), checkInDtForStop.getTime()));
+      attendance.trackerStatus = "STOPPED";
+      if (!attendance.activePause?.pausedAt) {
+        attendance.activePause = {
+          pausedAt: stopAnchor,
+          pausedAtDisplay: formatTimeDisplay(stopAnchor),
+          reason: "Shift End Time Reached",
+        };
+      }
+      shouldNotifyShiftComplete = true;
+      modified = true;
+    }
+  } else {
+    for (const brk of attendance.breaks) {
+      const startDt = combineDateAndTimeWithShift(attendanceDateStr, brk.scheduledStartTime, shiftStartTime);
+      const endDt = combineDateAndTimeWithShift(attendanceDateStr, brk.scheduledEndTime, shiftStartTime);
 
-    if (brk.status === "Completed" || brk.resumedAt) {
-      continue;
+      if (now < startDt && (brk.autoStopped === false || brk.status !== "Scheduled")) {
+        brk.status = "Scheduled";
+        brk.autoStopped = false;
+        brk.stoppedAt = null;
+        brk.stoppedAtDisplay = null;
+        brk.resumedAt = null;
+        brk.resumedAtDisplay = null;
+        brk.lateResumeMinutes = 0;
+        brk.resumeNotificationSent = false;
+        modified = true;
+      }
+
+      if (brk.status === "Completed" || brk.resumedAt) {
+        continue;
+      }
+
+      if (now >= startDt && now < endDt) {
+        if (brk.status !== "Active") {
+          brk.status = "Active";
+          brk.autoStopped = true;
+          brk.stoppedAt = brk.stoppedAt || startDt;
+          brk.stoppedAtDisplay = brk.stoppedAtDisplay || brk.scheduledStartTime;
+          modified = true;
+        }
+
+        if (attendance.trackerStatus !== "ON_BREAK") {
+          attendance.trackerStatus = "ON_BREAK";
+          modified = true;
+        }
+
+        activeBreakFound = {
+          breakType: brk.breakType,
+          name: brk.name,
+          scheduledStartTime: brk.scheduledStartTime,
+          scheduledEndTime: brk.scheduledEndTime,
+          scheduledDurationMinutes: brk.scheduledDurationMinutes,
+          autoStopped: true,
+          stoppedAt: brk.stoppedAt || startDt,
+          stoppedAtDisplay: brk.stoppedAtDisplay || brk.scheduledStartTime,
+          isOverdue: false,
+          currentLateMinutes: 0,
+        };
+        break;
+      }
+
+      if (now >= endDt) {
+        if (!brk.stoppedAt) {
+          brk.autoStopped = true;
+          brk.stoppedAt = startDt;
+          brk.stoppedAtDisplay = brk.scheduledStartTime;
+          modified = true;
+        }
+
+        if (brk.status !== "Pending Resume") {
+          brk.status = "Pending Resume";
+          modified = true;
+        }
+
+        if (attendance.trackerStatus !== "BREAK_ENDED_PENDING_START") {
+          attendance.trackerStatus = "BREAK_ENDED_PENDING_START";
+          modified = true;
+        }
+
+        if (!brk.resumeNotificationSent) {
+          brk.resumeNotificationSent = true;
+          shouldNotifyResume = true;
+          breakToNotify = brk;
+          modified = true;
+        }
+
+        const overdueMins = Math.max(0, Math.floor((now.getTime() - endDt.getTime()) / 60000));
+
+        pendingResumeBreakFound = {
+          breakType: brk.breakType,
+          name: brk.name,
+          scheduledStartTime: brk.scheduledStartTime,
+          scheduledEndTime: brk.scheduledEndTime,
+          scheduledDurationMinutes: brk.scheduledDurationMinutes,
+          autoStopped: true,
+          stoppedAt: brk.stoppedAt || startDt,
+          stoppedAtDisplay: brk.stoppedAtDisplay || brk.scheduledStartTime,
+          isOverdue: overdueMins > 0,
+          currentLateMinutes: overdueMins,
+        };
+        break;
+      }
     }
 
-    if (now >= startDt && now < endDt) {
-      if (brk.status !== "Active") {
-        brk.status = "Active";
-        brk.autoStopped = true;
-        brk.stoppedAt = brk.stoppedAt || startDt;
-        brk.stoppedAtDisplay = brk.stoppedAtDisplay || brk.scheduledStartTime;
+    const currentActiveBreak = activeBreakFound || pendingResumeBreakFound || null;
+    attendance.activeBreak = currentActiveBreak;
+
+    if (!activeBreakFound && !pendingResumeBreakFound) {
+      if (attendance.trackerStatus === "ON_BREAK" || attendance.trackerStatus === "BREAK_ENDED_PENDING_START") {
+        attendance.trackerStatus = "RUNNING";
+        modified = true;
+      } else if (attendance.trackerStatus === "NOT_STARTED") {
+        attendance.trackerStatus = "RUNNING";
         modified = true;
       }
-
-      if (attendance.trackerStatus !== "ON_BREAK") {
-        attendance.trackerStatus = "ON_BREAK";
-        modified = true;
-      }
-
-      activeBreakFound = {
-        breakType: brk.breakType,
-        name: brk.name,
-        scheduledStartTime: brk.scheduledStartTime,
-        scheduledEndTime: brk.scheduledEndTime,
-        scheduledDurationMinutes: brk.scheduledDurationMinutes,
-        autoStopped: true,
-        stoppedAt: brk.stoppedAt || startDt,
-        stoppedAtDisplay: brk.stoppedAtDisplay || brk.scheduledStartTime,
-        isOverdue: false,
-        currentLateMinutes: 0,
-      };
-      break;
-    }
-
-    if (now >= endDt) {
-      if (!brk.stoppedAt) {
-        brk.autoStopped = true;
-        brk.stoppedAt = startDt;
-        brk.stoppedAtDisplay = brk.scheduledStartTime;
-        modified = true;
-      }
-
-      if (brk.status !== "Pending Resume") {
-        brk.status = "Pending Resume";
-        modified = true;
-      }
-
-      if (attendance.trackerStatus !== "BREAK_ENDED_PENDING_START") {
-        attendance.trackerStatus = "BREAK_ENDED_PENDING_START";
-        modified = true;
-      }
-
-      if (!brk.resumeNotificationSent) {
-        brk.resumeNotificationSent = true;
-        shouldNotifyResume = true;
-        breakToNotify = brk;
-        modified = true;
-      }
-
-      const overdueMins = Math.max(0, Math.floor((now.getTime() - endDt.getTime()) / 60000));
-
-      pendingResumeBreakFound = {
-        breakType: brk.breakType,
-        name: brk.name,
-        scheduledStartTime: brk.scheduledStartTime,
-        scheduledEndTime: brk.scheduledEndTime,
-        scheduledDurationMinutes: brk.scheduledDurationMinutes,
-        autoStopped: true,
-        stoppedAt: brk.stoppedAt || startDt,
-        stoppedAtDisplay: brk.stoppedAtDisplay || brk.scheduledStartTime,
-        isOverdue: overdueMins > 0,
-        currentLateMinutes: overdueMins,
-      };
-      break;
     }
   }
 
-  const currentActiveBreak = activeBreakFound || pendingResumeBreakFound || null;
-  attendance.activeBreak = currentActiveBreak;
-
-  if (!activeBreakFound && !pendingResumeBreakFound) {
-    if (attendance.trackerStatus === "ON_BREAK" || attendance.trackerStatus === "BREAK_ENDED_PENDING_START") {
-      attendance.trackerStatus = "RUNNING";
-      modified = true;
-    } else if (attendance.trackerStatus === "NOT_STARTED") {
-      attendance.trackerStatus = "RUNNING";
-      modified = true;
-    }
-  }
+  const currentActiveBreak = attendance.activeBreak || null;
 
   let sumCompletedLateMinutes = 0;
   for (const brk of attendance.breaks) {
@@ -452,7 +482,10 @@ export const syncAttendanceBreakStatus = (attendance, shift = null, now = new Da
   }
 
   let totalManualPauseMs = (attendance.totalManualPauseMinutes || 0) * 60000;
-  if (attendance.trackerStatus === "PAUSED" && attendance.activePause?.pausedAt) {
+  if (
+    (attendance.trackerStatus === "PAUSED" || attendance.trackerStatus === "STOPPED") &&
+    attendance.activePause?.pausedAt
+  ) {
     const activePauseElapsedMs = Math.max(
       0,
       now.getTime() - new Date(attendance.activePause.pausedAt).getTime()
@@ -470,7 +503,14 @@ export const syncAttendanceBreakStatus = (attendance, shift = null, now = new Da
     modified = true;
   }
 
-  return { modified, activeBreak: currentActiveBreak, shouldNotifyResume, breakToNotify };
+  return {
+    modified,
+    activeBreak: currentActiveBreak,
+    shouldNotifyResume,
+    breakToNotify,
+    shouldNotifyShiftComplete,
+    shiftEndTime,
+  };
 };
 
 export const resumeEmployeeTracker = async (attendance, now = new Date(), shiftStartTime = null) => {
@@ -667,6 +707,40 @@ export const sendBreakResumeNotification = async (employeeId, brk, attendanceId)
   }
 };
 
+export const sendShiftCompleteNotification = async (employeeId, shiftEndTime, attendanceId) => {
+  try {
+    if (!employeeId) return;
+
+    if (attendanceId) {
+      const existingNotif = await NotificationModel.findOne({
+        recipient: employeeId,
+        type: "SHIFT_COMPLETED",
+        referenceId: attendanceId,
+      }).lean();
+      if (existingNotif) {
+        return;
+      }
+    }
+
+    const endDisplay = shiftEndTime || formatTimeDisplay(new Date());
+    await notifyUser(employeeId, {
+      title: "Shift Completed - Add Daily Work",
+      message: `Your shift has completed at ${endDisplay}. Your tracker has stopped. Please add your daily work within 10 minutes.`,
+      category: "Attendance",
+      type: "SHIFT_COMPLETED",
+      referenceId: attendanceId || null,
+      referenceModel: "Attendance",
+    });
+
+    const empUser = await UserModel.findById(employeeId).select("name email fcmToken").lean();
+    console.log(
+      `🔔 [SHIFT COMPLETED NOTIFICATION] Sent for ${empUser?.name || employeeId} | Shift Ended: ${endDisplay} | FCM: ${empUser?.fcmToken ? "Dispatched to FCM (" + empUser.fcmToken.substring(0, 15) + "...)" : "No FCM Token in DB (In-App only)"}`
+    );
+  } catch (err) {
+    console.error("Error sending shift completion notification:", err.message);
+  }
+};
+
 let cronTask = null;
 
 export const initBreakTrackerCron = (io = null) => {
@@ -696,14 +770,35 @@ export const initBreakTrackerCron = (io = null) => {
             break;
           }
 
-          const shift = att.shift || (await ShiftModel.findOne({ isDefault: true, status: "Active" }));
-          const { modified, shouldNotifyResume, breakToNotify } = syncAttendanceBreakStatus(att, shift, now);
+          let shift = att.shift;
+          if (!shift && att.employee) {
+            const empUser = await UserModel.findById(att.employee)
+              .select("shift shiftAndSchedule")
+              .populate("shift")
+              .populate("shiftAndSchedule.shift")
+              .lean();
+            shift = empUser?.shift || empUser?.shiftAndSchedule?.shift || null;
+          }
+          if (!shift) {
+            shift = await ShiftModel.findOne({ isDefault: true, status: "Active" });
+          }
+          const {
+            modified,
+            shouldNotifyResume,
+            breakToNotify,
+            shouldNotifyShiftComplete,
+            shiftEndTime,
+          } = syncAttendanceBreakStatus(att, shift, now);
 
           if (modified) {
             await att.save();
 
             if (shouldNotifyResume && breakToNotify) {
               await sendBreakResumeNotification(att.employee, breakToNotify, att._id);
+            }
+
+            if (shouldNotifyShiftComplete) {
+              await sendShiftCompleteNotification(att.employee, shiftEndTime, att._id);
             }
 
             if (io) {
@@ -714,6 +809,14 @@ export const initBreakTrackerCron = (io = null) => {
                 earliestAllowedCheckOut: att.earliestAllowedCheckOutDisplay,
                 totalBreakLateMinutes: att.totalBreakLateMinutes,
               });
+              if (shouldNotifyShiftComplete) {
+                io.emit("attendance:shiftCompleted", {
+                  employeeId: att.employee,
+                  trackerStatus: att.trackerStatus,
+                  shiftEndTime,
+                  attendanceId: att._id,
+                });
+              }
             }
           }
         } catch (innerErr) {

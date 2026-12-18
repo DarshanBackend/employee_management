@@ -23,6 +23,7 @@ import {
   pauseEmployeeTracker,
   extractBreaksFromShift,
   sendBreakResumeNotification,
+  sendShiftCompleteNotification,
 } from "../services/breakTracker.service.js";
 import {
   getTodayWorkStatusForEmployee,
@@ -641,8 +642,12 @@ export class AttendanceController {
       const earliestCheckoutDisplay =
         attendance.earliestAllowedCheckOutDisplay || formatTimeDisplay(earliestCheckoutDate);
 
+      const shiftTimingAtCheckout = evaluateShiftTiming(shiftStartTime, shiftEndTime, now);
       const isHoursCompleted =
-        isAdmin || now.getTime() >= earliestCheckoutDate.getTime();
+        isAdmin ||
+        now.getTime() >= earliestCheckoutDate.getTime() ||
+        shiftTimingAtCheckout.isShiftEnded ||
+        attendance.trackerStatus === "STOPPED";
 
       const approvedLeave = await LeaveModel.findOne({
         employee: employeeId,
@@ -799,6 +804,8 @@ export class AttendanceController {
       }
 
       await attendance.save();
+
+      sendShiftCompleteNotification(attendance.employee, checkOutDisplay, attendance._id).catch(() => { });
 
       const dailyWorkStatus = await getTodayWorkStatusForEmployee(
         employeeId,
@@ -973,11 +980,20 @@ export class AttendanceController {
       const hasCheckedOut = Boolean(attendance && attendance.checkOutTime);
 
       if (hasCheckedIn && !hasCheckedOut && attendance) {
-        const { modified, shouldNotifyResume, breakToNotify } = syncAttendanceBreakStatus(attendance, targetShift, new Date());
+        const {
+          modified,
+          shouldNotifyResume,
+          breakToNotify,
+          shouldNotifyShiftComplete,
+          shiftEndTime: resolvedShiftEnd,
+        } = syncAttendanceBreakStatus(attendance, targetShift, new Date());
         if (modified) {
           await attendance.save();
           if (shouldNotifyResume && breakToNotify) {
             sendBreakResumeNotification(attendance.employee, breakToNotify, attendance._id).catch(() => { });
+          }
+          if (shouldNotifyShiftComplete) {
+            sendShiftCompleteNotification(attendance.employee, resolvedShiftEnd, attendance._id).catch(() => { });
           }
         }
       }
@@ -1023,29 +1039,34 @@ export class AttendanceController {
         approvedEarlyOut?.requestedTimestamp ||
         (approvedLeave ? "Approved Leave" : null);
 
+      const shiftTimingStatus = evaluateShiftTiming(shiftStartTime, shiftEndTime, new Date());
+      const isShiftEnded =
+        shiftTimingStatus.isShiftEnded ||
+        Boolean(hasCheckedIn && attendance?.trackerStatus === "STOPPED");
+      const isShiftNotStarted = !hasCheckedIn && shiftTimingStatus.isShiftNotStarted;
+      const canCheckIn = !hasCheckedIn && shiftTimingStatus.isShiftActive;
+
       let canCheckOut = false;
       if (hasCheckedIn && !hasCheckedOut) {
-        if (isHoursCompleted || isEarlyOutApproved) {
+        if (isHoursCompleted || isEarlyOutApproved || isShiftEnded) {
           canCheckOut = true;
         }
       }
 
-      const shiftTimingStatus = evaluateShiftTiming(shiftStartTime, shiftEndTime, new Date());
-      const isShiftEnded = !hasCheckedIn && shiftTimingStatus.isShiftEnded;
-      const isShiftNotStarted = !hasCheckedIn && shiftTimingStatus.isShiftNotStarted;
-      const canCheckIn = !hasCheckedIn && shiftTimingStatus.isShiftActive;
-
       const canStartTracker = Boolean(
         hasCheckedIn &&
         !hasCheckedOut &&
+        !isShiftEnded &&
         (attendance?.trackerStatus === "BREAK_ENDED_PENDING_START" ||
           attendance?.trackerStatus === "ON_BREAK" ||
-          attendance?.trackerStatus === "PAUSED" ||
-          attendance?.trackerStatus === "STOPPED")
+          attendance?.trackerStatus === "PAUSED")
       );
 
       const canPauseTracker = Boolean(
-        hasCheckedIn && !hasCheckedOut && attendance?.trackerStatus === "RUNNING"
+        hasCheckedIn &&
+        !hasCheckedOut &&
+        !isShiftEnded &&
+        attendance?.trackerStatus === "RUNNING"
       );
 
       const breakPenaltyDisplay =
@@ -1087,7 +1108,7 @@ export class AttendanceController {
         isEarlyOutApproved,
         approvedEarlyOutTime: attendance?.approvedEarlyOutTime || approvedEarlyOut?.requestedTimestamp || null,
         canCheckOut,
-        trackerStatus: attendance?.trackerStatus || (hasCheckedOut ? "COMPLETED" : hasCheckedIn ? "RUNNING" : "NOT_STARTED"),
+        trackerStatus: attendance?.trackerStatus || (hasCheckedOut ? "COMPLETED" : hasCheckedIn ? (isShiftEnded ? "STOPPED" : "RUNNING") : "NOT_STARTED"),
         activeBreak: attendance?.activeBreak || null,
         breaks: attendance?.breaks || [],
         totalBreakLateMinutes: attendance?.totalBreakLateMinutes || 0,
@@ -1636,12 +1657,31 @@ export class AttendanceController {
         );
       }
 
-      const { modified, shouldNotifyResume, breakToNotify } = syncAttendanceBreakStatus(attendance, activeShift, now);
+      const {
+        modified,
+        shouldNotifyResume,
+        breakToNotify,
+        shouldNotifyShiftComplete,
+        shiftEndTime: resolvedShiftEnd,
+      } = syncAttendanceBreakStatus(attendance, activeShift, now);
       if (modified) {
         await attendance.save();
         if (shouldNotifyResume && breakToNotify) {
           sendBreakResumeNotification(attendance.employee, breakToNotify, attendance._id).catch(() => { });
         }
+        if (shouldNotifyShiftComplete) {
+          sendShiftCompleteNotification(attendance.employee, resolvedShiftEnd, attendance._id).catch(() => { });
+        }
+      }
+
+      if (
+        attendance.trackerStatus === "STOPPED" ||
+        evaluateShiftTiming(shiftStartTime, shiftEndTime, now).isShiftEnded
+      ) {
+        return sendBadRequestResponse(
+          res,
+          "Shift time has ended. Tracker cannot be resumed."
+        );
       }
 
       if (attendance.trackerStatus === "RUNNING" && !attendance.activeBreak && !attendance.activePause) {
